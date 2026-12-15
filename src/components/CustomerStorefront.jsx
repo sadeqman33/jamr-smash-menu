@@ -1,0 +1,2381 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Moped,
+  Storefront,
+  MapPin,
+  Phone,
+  Star,
+  Plus,
+  Minus,
+  Check,
+  NavigationArrow,
+  WhatsappLogo,
+  ChefHat,
+  Car,
+  Receipt,
+  Clock,
+  Timer,
+  ArrowLeft,
+  X,
+  Flame,
+  Fire,
+  ShoppingBag,
+  House,
+  SlidersHorizontal,
+} from '@phosphor-icons/react';
+import { toast } from 'sonner';
+import { BottomSheet, Button, Tabs, TabsList, TabsTrigger } from './ui/primitives';
+import { cn } from '../lib/cn';
+import {
+  apiRequest,
+  buildWhatsappOrderText,
+  formatIQD,
+  ORDER_STATUS_META,
+  PAYMENT_LABELS,
+  toWhatsappLink,
+} from '../lib/api';
+
+const PICKUP_SLOTS = [
+  { id: 'asap', label: 'أقرب وقت' },
+  { id: '30m', label: 'بعد 30 د' },
+  { id: '45m', label: 'بعد 45 د' },
+];
+
+const PAYMENT_OPTIONS = [
+  { id: 'cash', label: 'كاش' },
+  { id: 'zaincash', label: 'زين كاش' },
+  { id: 'card', label: 'بطاقة' },
+];
+
+const BAGHDAD_AREAS = ['المنصور', 'الكرادة', 'الجادرية', 'اليرموك', 'زيونة', 'الأعظمية'];
+const CART_STORAGE_KEY = 'jamr_cart_v1';
+
+function loadSavedCart() {
+  try {
+    const raw = localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function CustomerStorefront({
+  storeInfo,
+  settings,
+  categories,
+  addons,
+  menu,
+  trackedOrder,
+  onOrderCreated,
+  onLookupOrder,
+  onClearTrackedOrder,
+  onGoAdmin,
+  activeOrdersCount,
+}) {
+  const activeTheme = ['clean', 'joeburger', 'twoguys'].includes(settings?.theme)
+    ? settings.theme
+    : 'clean';
+
+  const isJoe = activeTheme === 'joeburger';
+  const isTwoGuys = activeTheme === 'twoguys';
+  const sheetTone = isTwoGuys ? 'forest' : isJoe ? 'cream' : 'light';
+
+  // Use custom brand color if admin changed it from JAMR's default; otherwise use each theme's authentic accent
+  const customBrandHex =
+    storeInfo?.accentColor && storeInfo.accentColor.toUpperCase() !== '#C8281D'
+      ? storeInfo.accentColor
+      : null;
+  const themeAccent =
+    customBrandHex || (isJoe ? '#FF562A' : isTwoGuys ? '#E6624D' : '#C8281D');
+
+  const [fulfillmentType, setFulfillmentType] = useState(
+    settings.deliveryEnabled ? 'delivery' : 'pickup'
+  );
+  const [activeCategory, setActiveCategory] = useState('all');
+  const [cart, setCart] = useState(loadSavedCart);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+    } catch {
+      // ignore quota errors
+    }
+  }, [cart]);
+
+  // Vaul Bottom Sheets
+  const [customizingItem, setCustomizingItem] = useState(null);
+  const [selectedAddonIds, setSelectedAddonIds] = useState([]);
+  const [modalQty, setModalQty] = useState(1);
+
+  const [cartOpen, setCartOpen] = useState(false);
+  const [trackerOpen, setTrackerOpen] = useState(false);
+  const [lookupCodeInput, setLookupCodeInput] = useState('');
+  const [lookupError, setLookupError] = useState('');
+
+  // Checkout Form
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [deliveryArea, setDeliveryArea] = useState('المنصور');
+  const [deliveryLandmark, setDeliveryLandmark] = useState('');
+  const [gpsLocation, setGpsLocation] = useState(null);
+  const [gpsStatus, setGpsStatus] = useState('');
+  const [pickupSlot, setPickupSlot] = useState('asap');
+  const [pickupStyle, setPickupStyle] = useState('counter');
+  const [carDetails, setCarDetails] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState('cash');
+  const [notes, setNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState('');
+
+  const coverItem = useMemo(
+    () => menu.find((m) => m.id === 'jamr-ad-box') || menu[0],
+    [menu]
+  );
+
+  const heroImage = storeInfo.coverImage || coverItem?.image || '/images/jamr-box.jpg';
+
+  const effectiveFulfillment =
+    fulfillmentType === 'delivery' && !settings.deliveryEnabled
+      ? 'pickup'
+      : fulfillmentType === 'pickup' && !settings.pickupEnabled
+      ? 'delivery'
+      : fulfillmentType;
+
+  const visibleMenu = useMemo(() => {
+    if (activeCategory === 'all') return menu;
+    return menu.filter((item) => item.categoryId === activeCategory);
+  }, [menu, activeCategory]);
+
+  const popularMenu = useMemo(() => {
+    const featured = menu.filter((m) => m.featured && m.available);
+    return featured.length >= 2 ? featured : menu.filter((m) => m.available).slice(0, 4);
+  }, [menu]);
+
+  const groupedSections = useMemo(() => {
+    if (activeCategory !== 'all') {
+      const cat = categories.find((c) => c.id === activeCategory);
+      return [
+        {
+          id: activeCategory,
+          nameAr: cat?.nameAr || 'المنيو',
+          nameEn: cat?.nameEn || 'MENU',
+          items: visibleMenu,
+        },
+      ];
+    }
+    const sections = categories
+      .map((c) => ({
+        ...c,
+        items: menu.filter((m) => m.categoryId === c.id),
+      }))
+      .filter((s) => s.items.length > 0);
+    return sections;
+  }, [activeCategory, categories, menu, visibleMenu]);
+
+  const getAddonsForItem = (item) => {
+    if (!item) return [];
+    return addons.filter((a) => a.categories && a.categories.includes(item.categoryId));
+  };
+
+  const cartItemsEnriched = useMemo(() => {
+    return cart
+      .map((entry) => {
+        const item = menu.find((m) => m.id === entry.itemId);
+        if (!item) return null;
+        const chosenAddons = entry.addonIds
+          .map((aid) => addons.find((a) => a.id === aid))
+          .filter(Boolean);
+        const unitTotal = item.price + chosenAddons.reduce((s, a) => s + a.price, 0);
+        return { ...entry, item, chosenAddons, unitTotal, lineTotal: unitTotal * entry.quantity };
+      })
+      .filter(Boolean);
+  }, [cart, menu, addons]);
+
+  const qtyByItem = useMemo(() => {
+    const map = {};
+    for (const c of cart) map[c.itemId] = (map[c.itemId] || 0) + c.quantity;
+    return map;
+  }, [cart]);
+
+  const totalItemCount = useMemo(
+    () => cartItemsEnriched.reduce((s, c) => s + c.quantity, 0),
+    [cartItemsEnriched]
+  );
+
+  const subtotal = useMemo(
+    () => cartItemsEnriched.reduce((s, c) => s + c.lineTotal, 0),
+    [cartItemsEnriched]
+  );
+
+  const deliveryFee =
+    effectiveFulfillment === 'delivery'
+      ? subtotal >= settings.freeDeliveryThreshold
+        ? 0
+        : settings.deliveryFee
+      : 0;
+
+  const grandTotal = subtotal + deliveryFee;
+
+  function addToCart(item, addonIds = [], qty = 1) {
+    if (!item.available) return;
+    const sorted = [...addonIds].sort();
+    const key = `${item.id}::${sorted.join(',')}`;
+    setCart((prev) => {
+      const existing = prev.find((p) => p.key === key);
+      if (existing) return prev.map((p) => (p.key === key ? { ...p, quantity: p.quantity + qty } : p));
+      return [...prev, { key, itemId: item.id, addonIds: sorted, quantity: qty }];
+    });
+  }
+
+  function adjustPlainItem(item, delta) {
+    const plainKey = `${item.id}::`;
+    setCart((prev) => {
+      const exact = prev.find((p) => p.key === plainKey);
+      if (exact) {
+        return prev
+          .map((p) => (p.key === plainKey ? { ...p, quantity: p.quantity + delta } : p))
+          .filter((p) => p.quantity > 0);
+      }
+      if (delta < 0) {
+        const lastIdx = [...prev].reverse().findIndex((p) => p.itemId === item.id);
+        if (lastIdx === -1) return prev;
+        const idx = prev.length - 1 - lastIdx;
+        return prev
+          .map((p, i) => (i === idx ? { ...p, quantity: p.quantity - 1 } : p))
+          .filter((p) => p.quantity > 0);
+      }
+      return [...prev, { key: plainKey, itemId: item.id, addonIds: [], quantity: 1 }];
+    });
+  }
+
+  function updateCartQty(key, delta) {
+    setCart((prev) =>
+      prev
+        .map((p) => (p.key === key ? { ...p, quantity: p.quantity + delta } : p))
+        .filter((p) => p.quantity > 0)
+    );
+  }
+
+  function openCustomizeSheet(item) {
+    if (!item.available) return;
+    setCustomizingItem(item);
+    setSelectedAddonIds([]);
+    setModalQty(1);
+  }
+
+  function toggleAddon(addonId) {
+    setSelectedAddonIds((prev) =>
+      prev.includes(addonId) ? prev.filter((id) => id !== addonId) : [...prev, addonId]
+    );
+  }
+
+  function handleLocateMe() {
+    setGpsStatus('جاري تحديد الموقع...');
+    if (!navigator.geolocation) {
+      setGpsLocation({ lat: 33.3152, lng: 44.3468 });
+      setGpsStatus('تم تحديد الموقع');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGpsLocation({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+        });
+        setGpsStatus('تم إرفاق الموقع');
+      },
+      () => {
+        setGpsLocation({ lat: 33.3152, lng: 44.3468 });
+        setGpsStatus('تم تثبيت الموقع');
+      },
+      { timeout: 4500 }
+    );
+  }
+
+  async function handleSubmitOrder(e) {
+    e.preventDefault();
+    setFormError('');
+    if (!cartItemsEnriched.length) return;
+    setSubmitting(true);
+    try {
+      const res = await apiRequest('/api/orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          fulfillmentType: effectiveFulfillment,
+          paymentMethod,
+          customerName,
+          customerPhone,
+          deliveryArea,
+          deliveryLandmark,
+          gpsLocation,
+          pickupSlot,
+          pickupStyle,
+          carDetails,
+          notes,
+          items: cartItemsEnriched.map((c) => ({
+            itemId: c.itemId,
+            quantity: c.quantity,
+            addonIds: c.addonIds,
+          })),
+        }),
+      });
+      setCart([]);
+      setCartOpen(false);
+      setNotes('');
+      onOrderCreated(res.order);
+      setTrackerOpen(true);
+      toast.success(`تم استلام طلبك #${res.order.code}`);
+    } catch (err) {
+      setFormError(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleLookupSubmit(e) {
+    e.preventDefault();
+    setLookupError('');
+    const code = lookupCodeInput.trim().toUpperCase();
+    if (!code) return;
+    try {
+      await onLookupOrder(code);
+      setLookupCodeInput('');
+    } catch (err) {
+      setLookupError(err.message);
+    }
+  }
+
+  function handleOpenCartBar() {
+    if (totalItemCount === 0) {
+      toast.info('أضف أصنافاً للسلة أولاً');
+      return;
+    }
+    setCartOpen(true);
+  }
+
+  const customizeAddonsList = getAddonsForItem(customizingItem);
+  const customizeTotal = customizingItem
+    ? (customizingItem.price +
+        selectedAddonIds.reduce((sum, id) => {
+          const found = addons.find((a) => a.id === id);
+          return sum + (found ? found.price : 0);
+        }, 0)) *
+      modalQty
+    : 0;
+
+  // Shared CSS token wrappers for the three sheet tones
+  const inputCls = isTwoGuys
+    ? 'h-11 w-full rounded-[14px] border border-[#F6EFE4]/15 bg-[#22503F] px-3 text-sm text-[#F6EFE4] placeholder:text-[#F6EFE4]/40 outline-none focus:border-[#F6EFE4]/60'
+    : isJoe
+    ? 'h-11 w-full rounded-xl border border-[#EAE3DE] bg-white px-3 text-sm text-[#1A0E0C] placeholder:text-[#6E605B]/60 outline-none focus:border-[var(--brand-accent)]'
+    : 'h-11 w-full rounded-xl border border-[#E7E4DE] bg-white px-3 text-sm text-[#141413] outline-none focus:border-[#141413]';
+
+  const labelCls = isTwoGuys
+    ? 'mb-1 block text-xs font-semibold text-[#F6EFE4]/70'
+    : isJoe
+    ? 'mb-1 block text-xs font-semibold text-[#6E605B]'
+    : 'mb-1 block text-xs font-semibold text-[#625E58]';
+
+  const panelCls = isTwoGuys
+    ? 'rounded-[22px] border border-[#F6EFE4]/12 bg-[#10291F]'
+    : isJoe
+    ? 'rounded-2xl border border-[#EAE3DE] bg-[#FAF0E8]/60'
+    : 'rounded-2xl border border-[#ECEAE4] bg-[#FAF9F7]';
+
+  const chipBtnCls = (active) =>
+    cn(
+      'h-9 rounded-xl border text-xs font-semibold transition-colors',
+      isTwoGuys
+        ? active
+          ? 'border-[#F6EFE4] bg-[#F6EFE4] text-[#193F32]'
+          : 'border-[#F6EFE4]/15 bg-[#22503F] text-[#F6EFE4]/80'
+        : isJoe
+        ? active
+          ? 'border-[var(--brand-accent)] bg-[var(--brand-accent)] text-white'
+          : 'border-[#EAE3DE] bg-white text-[#6E605B]'
+        : active
+        ? 'border-[#141413] bg-[#141413] text-white'
+        : 'border-[#E7E4DE] bg-white text-[#625E58]'
+    );
+
+  // =========================================================================
+  // THEME 1: CLEAN (Daylight Deliveroo / Toters)
+  // =========================================================================
+  const renderCleanTheme = () => (
+    <div
+      style={{ '--brand-accent': themeAccent }}
+      className="min-h-dvh bg-[#F6F5F3] pb-28 text-[#141413]"
+    >
+      <div className="mx-auto w-full max-w-[680px] bg-white shadow-[0_0_0_1px_#EAE7E1] sm:my-4 sm:overflow-hidden sm:rounded-[24px]">
+        {/* Edge-to-Edge Cover Photo */}
+        <div className="relative h-[176px] w-full overflow-hidden bg-[#161311] sm:h-[225px]">
+          <img
+            src={heroImage}
+            alt={storeInfo.nameAr}
+            className="h-full w-full object-cover object-center"
+          />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/25" />
+
+          {/* Clean Floating Action Bar Over Cover */}
+          <div className="absolute inset-x-0 top-0 flex items-center justify-between px-4 pt-3.5">
+            <div className="flex items-center gap-2">
+              <a
+                href={`tel:${storeInfo.phonePrimary}`}
+                aria-label="اتصال"
+                className="grid h-9 w-9 place-items-center rounded-full bg-white/95 text-[#141413] shadow-sm backdrop-blur-sm transition-opacity active:opacity-80"
+              >
+                <Phone size={18} weight="bold" />
+              </a>
+              <a
+                href={storeInfo.mapsUrl}
+                target="_blank"
+                rel="noreferrer"
+                aria-label="الموقع"
+                className="grid h-9 w-9 place-items-center rounded-full bg-white/95 text-[#141413] shadow-sm backdrop-blur-sm transition-opacity active:opacity-80"
+              >
+                <MapPin size={18} weight="bold" />
+              </a>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTrackerOpen(true)}
+                aria-label="تتبع الطلب"
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/95 px-3 text-xs font-semibold text-[#141413] shadow-sm backdrop-blur-sm"
+              >
+                <Receipt size={16} weight="bold" />
+                {trackedOrder ? (
+                  <span className="ltr-num font-mono font-bold">#{trackedOrder.code}</span>
+                ) : (
+                  <span>تتبع</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onGoAdmin}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#141413]/90 px-3 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
+              >
+                <ChefHat size={15} weight="bold" />
+                <span>الإدارة</span>
+                {activeOrdersCount > 0 && (
+                  <span className="ltr-num inline-flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-[var(--brand-accent)] px-1 text-[11px] font-bold text-white">
+                    {activeOrdersCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Overlapping White Restaurant Sheet */}
+        <section className="relative z-10 -mt-5 rounded-t-[24px] bg-white px-4 pt-4 pb-3">
+          <div className="flex items-start gap-3">
+            <div className="h-14 w-14 shrink-0 overflow-hidden rounded-2xl border border-[#ECEAE4] bg-[#141210] shadow-xs">
+              <img
+                src={storeInfo.logoImage}
+                alt={storeInfo.nameEn}
+                className="h-full w-full object-cover"
+              />
+            </div>
+
+            <div className="min-w-0 flex-1 pt-0.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <h1 className="m-0 truncate text-xl font-extrabold tracking-tight text-[#141413]">
+                    {storeInfo.nameAr}
+                  </h1>
+                  <span className="shrink-0 font-mono text-xs font-semibold tracking-wider text-[#8E8980]">
+                    {storeInfo.nameEn}
+                  </span>
+                </div>
+
+                <span
+                  className={cn(
+                    'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold',
+                    settings.isOpen
+                      ? 'bg-[#EEFBF3] text-[#15803D]'
+                      : 'bg-[#FDF2F1] text-[var(--brand-accent)]'
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'h-1.5 w-1.5 rounded-full',
+                      settings.isOpen ? 'bg-[#15803D]' : 'bg-[var(--brand-accent)]'
+                    )}
+                  />
+                  {settings.isOpen ? 'مفتوح' : 'مغلق'}
+                </span>
+              </div>
+
+              <div className="mt-1 flex items-center gap-1.5 text-xs text-[#625E58]">
+                <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-[#141413]">
+                  <Star size={13} weight="fill" className="text-[#EAB308]" />
+                  <span className="tabular">{storeInfo.rating}</span>
+                  <span className="font-normal text-[#8E8980]">({storeInfo.reviewCount})</span>
+                </span>
+                <span className="text-[#D4D0C8]">·</span>
+                <span className="truncate">{storeInfo.addressShort}</span>
+              </div>
+              <div className="mt-0.5 text-[11.5px] text-[#8E8980]">
+                يومياً {storeInfo.hoursText}
+              </div>
+            </div>
+          </div>
+
+          {/* Delivery vs Pickup Segmented Control */}
+          <div className="mt-4">
+            <Tabs value={effectiveFulfillment} onValueChange={(val) => setFulfillmentType(val)}>
+              <TabsList>
+                <TabsTrigger value="delivery" disabled={!settings.deliveryEnabled}>
+                  <Moped size={16} weight="bold" />
+                  <span>توصيل</span>
+                </TabsTrigger>
+                <TabsTrigger value="pickup" disabled={!settings.pickupEnabled}>
+                  <Storefront size={16} weight="bold" />
+                  <span>استلام من الفرع</span>
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+
+            <div className="mt-2.5 grid grid-cols-2 divide-x divide-x-reverse divide-[#ECEAE4] rounded-xl border border-[#ECEAE4] bg-[#FAF9F7] py-2 text-center">
+              <div className="px-2">
+                <div className="text-[11px] text-[#8E8980]">
+                  {effectiveFulfillment === 'delivery' ? 'وقت التوصيل' : 'وقت التجهيز'}
+                </div>
+                <div className="mt-0.5 text-xs font-bold text-[#141413]">
+                  {effectiveFulfillment === 'delivery'
+                    ? settings.estimatedDeliveryMins
+                    : settings.estimatedPickupMins}
+                </div>
+              </div>
+              <div className="px-2">
+                <div className="text-[11px] text-[#8E8980]">
+                  {effectiveFulfillment === 'delivery' ? 'رسوم التوصيل' : 'رسوم الخدمة'}
+                </div>
+                <div className="tabular mt-0.5 text-xs font-bold text-[#141413]">
+                  {effectiveFulfillment === 'delivery'
+                    ? settings.deliveryFee === 0
+                      ? 'مجاني'
+                      : `${formatIQD(settings.deliveryFee)}`
+                    : 'مجاني (0 د.ع)'}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Sticky Underline Category Tabs */}
+        <nav
+          aria-label="أقسام المنيو"
+          className="sticky top-0 z-30 border-y border-[#ECEAE4] bg-white/95 px-4 backdrop-blur-md"
+        >
+          <div className="no-scrollbar flex items-center gap-5 overflow-x-auto">
+            {[
+              { id: 'all', label: `الكل (${menu.length})` },
+              ...categories.map((c) => ({ id: c.id, label: c.nameAr })),
+            ].map((tab) => {
+              const active = activeCategory === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveCategory(tab.id)}
+                  className={cn(
+                    'relative shrink-0 py-3 text-[13px] font-semibold whitespace-nowrap transition-colors',
+                    active ? 'text-[#141413]' : 'text-[#8E8980] hover:text-[#141413]'
+                  )}
+                >
+                  {tab.label}
+                  {active && (
+                    <span className="absolute inset-x-0 bottom-0 h-[2.5px] rounded-full bg-[var(--brand-accent)]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        {/* Divided Menu List */}
+        <section className="divide-y divide-[#ECEAE4] px-4">
+          {visibleMenu.map((item) => {
+            const qty = qtyByItem[item.id] || 0;
+            const isPromo = Boolean(item.originalPrice);
+            return (
+              <article
+                key={item.id}
+                onClick={() => item.available && openCustomizeSheet(item)}
+                className={cn(
+                  'flex cursor-pointer items-center justify-between gap-3.5 py-4 transition-colors active:bg-[#FAF9F7]',
+                  !item.available && 'cursor-not-allowed opacity-45'
+                )}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h2 className="m-0 text-[15px] font-bold leading-snug text-[#141413]">
+                      {item.nameAr}
+                    </h2>
+                    {!item.available ? (
+                      <span className="rounded-md bg-[#F1EFEA] px-1.5 py-0.5 text-[10px] font-semibold text-[#625E58]">
+                        نفذ
+                      </span>
+                    ) : (
+                      item.badge && (
+                        <span
+                          className={cn(
+                            'rounded-md px-1.5 py-0.5 text-[10px] font-semibold',
+                            isPromo
+                              ? 'bg-[#FDF2F1] text-[var(--brand-accent)]'
+                              : 'bg-[#F4F3EF] text-[#625E58]'
+                          )}
+                        >
+                          {item.badge}
+                        </span>
+                      )
+                    )}
+                  </div>
+
+                  <p className="mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-[#625E58]">
+                    {item.description}
+                  </p>
+
+                  <div className="mt-2.5 flex items-baseline gap-2">
+                    <span className="tabular text-[14px] font-bold text-[#141413]">
+                      {formatIQD(item.price)}
+                    </span>
+                    {item.originalPrice && (
+                      <span className="tabular text-xs text-[#8E8980] line-through">
+                        {formatIQD(item.originalPrice)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="relative h-[104px] w-[104px] shrink-0 overflow-hidden rounded-2xl bg-[#F1EFEA]">
+                  <img
+                    src={item.image}
+                    alt={item.nameAr}
+                    loading="lazy"
+                    className="h-full w-full object-cover"
+                  />
+
+                  {item.available && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute bottom-1.5 left-1.5"
+                    >
+                      {qty > 0 ? (
+                        <div className="inline-flex h-8 items-center gap-1 rounded-full border border-black/10 bg-white px-1 shadow-md">
+                          <button
+                            type="button"
+                            aria-label="تقليل"
+                            onClick={() => adjustPlainItem(item, -1)}
+                            className="grid h-6 w-6 place-items-center rounded-full text-[#141413] hover:bg-[#F1EFEA]"
+                          >
+                            <Minus size={13} weight="bold" />
+                          </button>
+                          <span className="ltr-num min-w-[16px] text-center text-xs font-bold text-[#141413]">
+                            {qty}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="زيادة"
+                            onClick={() => adjustPlainItem(item, 1)}
+                            className="grid h-6 w-6 place-items-center rounded-full bg-[var(--brand-accent)] text-white"
+                          >
+                            <Plus size={13} weight="bold" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`إضافة ${item.nameAr}`}
+                          onClick={() => addToCart(item, [], 1)}
+                          className="grid h-8 w-8 place-items-center rounded-full border border-black/10 bg-white text-[#141413] shadow-md transition-transform active:scale-92"
+                        >
+                          <Plus size={17} weight="bold" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </section>
+
+        {/* Location & Contact Footer */}
+        <section className="border-t border-[#ECEAE4] bg-[#FAF9F7] px-4 py-5">
+          <div className="overflow-hidden rounded-2xl border border-[#E7E4DE] bg-white">
+            <div className="h-[155px] w-full bg-[#F1EFEA]">
+              <iframe
+                title={`موقع ${storeInfo.nameAr}`}
+                referrerPolicy="no-referrer-when-downgrade"
+                className="h-full w-full border-0"
+                src={`https://maps.google.com/maps?q=${storeInfo.coordinates?.lat || 33.3152},${storeInfo.coordinates?.lng || 44.3468}&z=15&output=embed`}
+              />
+            </div>
+
+            <div className="p-3.5">
+              <div className="text-[13px] font-bold text-[#141413]">{storeInfo.addressAr}</div>
+              <div className="mt-1 flex items-center gap-2 text-xs text-[#625E58]">
+                <Clock size={14} />
+                <span>يومياً {storeInfo.hoursText}</span>
+                <span>·</span>
+                <span className="ltr-num font-mono">{storeInfo.phonePrimary}</span>
+              </div>
+
+              <div className="mt-3 grid grid-cols-3 gap-2">
+                <a
+                  href={storeInfo.mapsUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#141413] text-xs font-semibold text-white"
+                >
+                  <NavigationArrow size={15} weight="fill" />
+                  <span>الخريطة</span>
+                </a>
+                <a
+                  href={`tel:${storeInfo.phonePrimary}`}
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#E7E4DE] bg-white text-xs font-semibold text-[#141413]"
+                >
+                  <Phone size={15} weight="bold" />
+                  <span>اتصال</span>
+                </a>
+                <a
+                  href={toWhatsappLink(storeInfo.phonePrimary)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#E7E4DE] bg-white text-xs font-semibold text-[#141413]"
+                >
+                  <WhatsappLogo size={16} weight="fill" className="text-[#15803D]" />
+                  <span>واتساب</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Pinned Bottom Cart Bar */}
+      {totalItemCount > 0 && !cartOpen && (
+        <div className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-[680px] px-4 pb-safe pt-2">
+          <button
+            type="button"
+            onClick={() => setCartOpen(true)}
+            className="flex h-[54px] w-full items-center justify-between rounded-2xl bg-[#141413] px-4 text-white shadow-[0_10px_28px_rgba(20,20,19,0.28)] transition-opacity active:opacity-90"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="ltr-num inline-flex h-7 min-w-[28px] items-center justify-center rounded-lg bg-[var(--brand-accent)] px-2 text-xs font-bold text-white">
+                {totalItemCount}
+              </span>
+              <span className="text-sm font-bold">عرض السلة وإتمام الطلب</span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="tabular text-sm font-bold">{formatIQD(grandTotal)}</span>
+              <ArrowLeft size={16} weight="bold" />
+            </div>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  // =========================================================================
+  // THEME 2: JOE BURGER STYLE (Warm Cream #FEFBF8 + Flame #FF562A App Shell)
+  // =========================================================================
+  const renderJoeBurgerTheme = () => (
+    <div
+      style={{ '--brand-accent': themeAccent }}
+      className={cn(
+        'theme-joeburger min-h-dvh bg-[#FEFBF8] text-[#1A0E0C]',
+        totalItemCount > 0 ? 'pb-36' : 'pb-24'
+      )}
+    >
+      <div className="mx-auto min-h-dvh w-full max-w-[448px] bg-[#FEFBF8] sm:border-x sm:border-[#EAE3DE]">
+        {/* Sticky App Header */}
+        <header className="sticky top-0 z-40 flex h-[58px] items-center justify-between gap-2 border-b border-[#EAE3DE] bg-[#FEFBF8]/95 px-4 backdrop-blur-md">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="h-9 w-9 shrink-0 overflow-hidden rounded-xl border border-[#EAE3DE] bg-white">
+              <img
+                src={storeInfo.logoImage}
+                alt={storeInfo.nameEn}
+                className="h-full w-full object-cover"
+              />
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-[15px] font-extrabold leading-tight text-[#1A0E0C]">
+                {storeInfo.nameAr}
+              </div>
+              <div className="truncate text-[11px] font-medium text-[#6E605B]">
+                {storeInfo.tagline || storeInfo.subtitleAr}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <a
+              href={`tel:${storeInfo.phonePrimary}`}
+              aria-label="اتصال"
+              className="grid h-9 w-9 place-items-center rounded-full bg-[#FAF0E8] text-[#1A0E0C] transition-colors active:opacity-80"
+            >
+              <Phone size={16} weight="bold" />
+            </a>
+            <button
+              type="button"
+              onClick={handleOpenCartBar}
+              aria-label="السلة"
+              className="relative grid h-9 w-9 place-items-center rounded-full bg-[#FAF0E8] text-[#1A0E0C] transition-colors active:opacity-80"
+            >
+              <ShoppingBag size={18} weight="bold" />
+              {totalItemCount > 0 && (
+                <span className="ltr-num absolute -top-1 -left-1 grid h-5 min-w-[20px] place-items-center rounded-full bg-[var(--brand-accent)] px-1 text-[10px] font-bold text-white shadow-xs">
+                  {totalItemCount}
+                </span>
+              )}
+            </button>
+          </div>
+        </header>
+
+        {/* Warm Peach Promo Strip */}
+        <div className="flex items-center justify-center gap-1.5 border-b border-[#EAE3DE] bg-gradient-to-l from-[#FFE6D2]/60 via-[#FFE6D2] to-[#FFE6D2]/60 px-4 py-2 text-center text-xs font-extrabold text-[var(--brand-accent)]">
+          <Flame size={14} weight="fill" className="shrink-0" />
+          <span className="truncate">
+            {settings.freeDeliveryThreshold > 0
+              ? `توصيل مجاني للطلبات فوق ${formatIQD(settings.freeDeliveryThreshold)}`
+              : storeInfo.tagline}
+          </span>
+          <Flame size={14} weight="fill" className="shrink-0" />
+        </div>
+
+        {/* Full-Bleed Hero Banner + Overlapping White Info Card */}
+        <div className="relative h-[184px] w-full overflow-hidden bg-[#1A0E0C]">
+          <img
+            src={heroImage}
+            alt={storeInfo.nameAr}
+            className="h-full w-full object-cover object-center"
+          />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#1A0E0C]/40 via-transparent to-transparent" />
+        </div>
+
+        <section className="relative z-10 mx-4 -mt-10 rounded-2xl border border-[#EAE3DE] bg-white p-4 shadow-[0_8px_24px_rgba(26,14,12,0.08)]">
+          <div className="flex items-center gap-3">
+            <div className="h-14 w-14 shrink-0 overflow-hidden rounded-2xl border border-[#EAE3DE] bg-[#FAF0E8]">
+              <img
+                src={storeInfo.logoImage}
+                alt={storeInfo.nameEn}
+                className="h-full w-full object-cover"
+              />
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <h1 className="m-0 truncate text-lg font-extrabold text-[#1A0E0C]">
+                  {storeInfo.nameAr}
+                </h1>
+                <span
+                  className={cn(
+                    'inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold',
+                    settings.isOpen
+                      ? 'bg-[#EEFBF3] text-[#15803D]'
+                      : 'bg-[#FFE6D2] text-[var(--brand-accent)]'
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'h-1.5 w-1.5 rounded-full',
+                      settings.isOpen ? 'bg-[#15803D]' : 'bg-[var(--brand-accent)]'
+                    )}
+                  />
+                  {settings.isOpen ? 'مفتوح هسه' : 'مغلق'}
+                </span>
+              </div>
+              <div className="mt-0.5 truncate text-xs text-[#6E605B]">
+                {storeInfo.subtitleAr} · {storeInfo.addressShort}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-y-1.5 border-t border-[#EAE3DE] pt-3 text-[11.5px] font-semibold text-[#6E605B]">
+            <span className="inline-flex items-center gap-1">
+              <Clock size={14} weight="bold" className="text-[var(--brand-accent)]" />
+              <span>{storeInfo.hoursText}</span>
+            </span>
+            <span className="inline-flex items-center gap-1 text-[#1A0E0C]">
+              <Moped size={14} weight="bold" className="text-[var(--brand-accent)]" />
+              <span>
+                {effectiveFulfillment === 'delivery'
+                  ? settings.deliveryFee === 0
+                    ? 'التوصيل مجاني'
+                    : `التوصيل ${formatIQD(settings.deliveryFee)}`
+                  : 'استلام مجاني'}
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Timer size={14} weight="bold" className="text-[var(--brand-accent)]" />
+              <span>
+                {effectiveFulfillment === 'delivery'
+                  ? settings.estimatedDeliveryMins
+                  : settings.estimatedPickupMins}
+              </span>
+            </span>
+          </div>
+        </section>
+
+        {/* Delivery / Pickup Toggle */}
+        <div className="mx-4 mt-3">
+          <Tabs value={effectiveFulfillment} onValueChange={setFulfillmentType}>
+            <TabsList tone="cream">
+              <TabsTrigger value="delivery" tone="cream" disabled={!settings.deliveryEnabled}>
+                <Moped size={15} weight="bold" />
+                <span>توصيل لباب البيت</span>
+              </TabsTrigger>
+              <TabsTrigger value="pickup" tone="cream" disabled={!settings.pickupEnabled}>
+                <Storefront size={15} weight="bold" />
+                <span>استلام من الفرع</span>
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
+
+        {/* Sticky Frosted Category Underline Tabs */}
+        <nav
+          aria-label="أقسام المنيو"
+          className="sticky top-[58px] z-30 mt-3 border-b border-[#EAE3DE] bg-[#FEFBF8]/95 px-4 backdrop-blur-md"
+        >
+          <div className="no-scrollbar flex items-center gap-5 overflow-x-auto">
+            {[
+              { id: 'all', label: 'كل الأصناف' },
+              ...categories.map((c) => ({ id: c.id, label: c.nameAr })),
+            ].map((tab) => {
+              const active = activeCategory === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveCategory(tab.id)}
+                  className={cn(
+                    'relative shrink-0 py-3 text-[13.5px] font-bold whitespace-nowrap transition-colors',
+                    active ? 'text-[#1A0E0C]' : 'text-[#6E605B] hover:text-[#1A0E0C]'
+                  )}
+                >
+                  {tab.label}
+                  {active && (
+                    <span className="absolute inset-x-0 bottom-0 h-[3px] rounded-full bg-[var(--brand-accent)]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        {/* Horizontal Popular Carousel ("الأكثر طلباً") */}
+        {activeCategory === 'all' && popularMenu.length > 0 && (
+          <section className="pt-5 pb-2">
+            <div className="mb-3 flex items-center justify-between px-4">
+              <div className="flex items-center gap-1.5">
+                <h2 className="m-0 text-lg font-extrabold text-[#1A0E0C]">الأكثر طلباً</h2>
+                <Fire size={19} weight="fill" className="text-[var(--brand-accent)]" />
+              </div>
+              <span className="text-[11px] font-semibold text-[#6E605B]">جربه هسه</span>
+            </div>
+
+            <div className="no-scrollbar flex gap-3 overflow-x-auto px-4 pb-2">
+              {popularMenu.map((item) => {
+                const qty = qtyByItem[item.id] || 0;
+                return (
+                  <article
+                    key={`pop-${item.id}`}
+                    onClick={() => openCustomizeSheet(item)}
+                    className="w-[156px] shrink-0 cursor-pointer"
+                  >
+                    <div className="relative h-[156px] w-[156px] overflow-hidden rounded-2xl border border-[#EAE3DE] bg-[#FAF0E8]">
+                      <img
+                        src={item.image}
+                        alt={item.nameAr}
+                        loading="lazy"
+                        className="h-full w-full object-cover"
+                      />
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute bottom-2 left-2"
+                      >
+                        {qty > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => addToCart(item, [], 1)}
+                            className="ltr-num inline-flex h-9 min-w-[36px] items-center justify-center rounded-full bg-[var(--brand-accent)] px-2.5 text-xs font-extrabold text-white shadow-md"
+                          >
+                            {qty}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={`إضافة ${item.nameAr}`}
+                            onClick={() => {
+                              addToCart(item, [], 1);
+                              toast.success(`تمت إضافة ${item.nameAr}`);
+                            }}
+                            className="grid h-9 w-9 place-items-center rounded-full bg-white text-[var(--brand-accent)] shadow-md transition-transform active:scale-92"
+                          >
+                            <Plus size={18} weight="bold" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-2 truncate text-[13.5px] font-bold text-[#1A0E0C]">
+                      {item.nameAr}
+                    </div>
+                    <div className="mt-0.5 flex items-baseline gap-1.5">
+                      <span className="tabular text-[13.5px] font-extrabold text-[var(--brand-accent)]">
+                        {formatIQD(item.price)}
+                      </span>
+                      {item.originalPrice && (
+                        <span className="tabular text-[11px] font-medium text-[#EE0F1F] line-through">
+                          {formatIQD(item.originalPrice)}
+                        </span>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Borderless #EAE3DE-Divided Menu Sections */}
+        {groupedSections.map((sec) => (
+          <section key={sec.id} className="pt-4">
+            <div className="flex items-baseline justify-between px-4 pb-1">
+              <h2 className="m-0 text-lg font-extrabold text-[#1A0E0C]">{sec.nameAr}</h2>
+              {sec.nameEn && (
+                <span className="text-[11px] font-semibold tracking-wide text-[#6E605B]">
+                  {sec.nameEn}
+                </span>
+              )}
+            </div>
+
+            <div className="divide-y divide-[#EAE3DE] px-4">
+              {sec.items.map((item) => {
+                const qty = qtyByItem[item.id] || 0;
+                const hasAddons = getAddonsForItem(item).length > 0;
+                return (
+                  <article
+                    key={item.id}
+                    onClick={() => item.available && openCustomizeSheet(item)}
+                    className={cn(
+                      'flex cursor-pointer items-center justify-between gap-3.5 py-4 transition-colors active:bg-[#FAF0E8]/50',
+                      !item.available && 'cursor-not-allowed opacity-45'
+                    )}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="m-0 text-[15px] font-extrabold leading-snug text-[#1A0E0C]">
+                          {item.nameAr}
+                        </h3>
+                        {!item.available ? (
+                          <span className="rounded-full bg-[#F7F0EB] px-2 py-0.5 text-[10px] font-bold text-[#6E605B]">
+                            خلص اليوم
+                          </span>
+                        ) : (
+                          item.badge && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#FFE6D2] px-2 py-0.5 text-[10px] font-bold text-[var(--brand-accent)]">
+                              <Flame size={10} weight="fill" />
+                              {item.badge}
+                            </span>
+                          )
+                        )}
+                      </div>
+
+                      {item.nameEn && (
+                        <div className="mt-0.5 text-[11px] font-medium text-[#6E605B]">
+                          {item.nameEn}
+                        </div>
+                      )}
+
+                      <p className="mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-[#6E605B]">
+                        {item.description}
+                      </p>
+
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-baseline gap-2">
+                          <span className="tabular text-[14.5px] font-extrabold text-[var(--brand-accent)]">
+                            {formatIQD(item.price)}
+                          </span>
+                          {item.originalPrice && (
+                            <span className="tabular text-xs font-semibold text-[#EE0F1F] line-through">
+                              {formatIQD(item.originalPrice)}
+                            </span>
+                          )}
+                        </div>
+
+                        {item.available && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (hasAddons && qty === 0) {
+                                openCustomizeSheet(item);
+                              } else {
+                                addToCart(item, [], 1);
+                                toast.success(`تمت إضافة ${item.nameAr}`);
+                              }
+                            }}
+                            className={cn(
+                              'inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-bold transition-transform active:scale-95',
+                              qty > 0
+                                ? 'bg-[#1A0E0C] text-white'
+                                : 'bg-[var(--brand-accent)] text-white'
+                            )}
+                          >
+                            {qty > 0 ? (
+                              <>
+                                <Check size={13} weight="bold" />
+                                <span>في السلة · {qty}</span>
+                              </>
+                            ) : hasAddons ? (
+                              <>
+                                <SlidersHorizontal size={13} weight="bold" />
+                                <span>تخصيص</span>
+                              </>
+                            ) : (
+                              <>
+                                <Plus size={13} weight="bold" />
+                                <span>إضافة</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="h-[112px] w-[112px] shrink-0 overflow-hidden rounded-2xl border border-[#EAE3DE] bg-[#FAF0E8]">
+                      <img
+                        src={item.image}
+                        alt={item.nameAr}
+                        loading="lazy"
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+
+        {/* Warm Baghdad Footer */}
+        <footer className="mt-6 border-t border-[#EAE3DE] bg-[#FAF0E8]/70 px-4 py-6 text-center">
+          <div className="text-sm font-extrabold text-[#1A0E0C]">
+            {storeInfo.nameAr} · {storeInfo.nameEn}
+          </div>
+          <div className="mt-1 text-xs text-[#6E605B]">{storeInfo.addressAr}</div>
+
+          <a
+            href={`tel:${storeInfo.phonePrimary}`}
+            className="mt-3 inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-extrabold text-[var(--brand-accent)] shadow-xs ring-1 ring-[#EAE3DE]"
+          >
+            <Phone size={16} weight="fill" />
+            <span className="ltr-num font-mono">{storeInfo.phonePrimary}</span>
+          </a>
+          <div className="mt-1 text-[11px] text-[#6E605B]">اضغط الرقم للاتصال بنا مباشرة</div>
+
+          <div className="mt-4 flex items-center justify-center gap-2">
+            <a
+              href={storeInfo.mapsUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[#EAE3DE] bg-white px-3.5 text-xs font-bold text-[#1A0E0C]"
+            >
+              <MapPin size={14} weight="fill" className="text-[var(--brand-accent)]" />
+              <span>موقعنا</span>
+            </a>
+            <a
+              href={toWhatsappLink(storeInfo.phonePrimary)}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[#EAE3DE] bg-white px-3.5 text-xs font-bold text-[#1A0E0C]"
+            >
+              <WhatsappLogo size={15} weight="fill" className="text-[#15803D]" />
+              <span>واتساب</span>
+            </a>
+          </div>
+        </footer>
+      </div>
+
+      {/* Floating Flame Pill View-Cart Bar */}
+      {totalItemCount > 0 && !cartOpen && (
+        <div className="fixed inset-x-0 bottom-[66px] z-40 mx-auto max-w-[448px] px-4">
+          <button
+            type="button"
+            onClick={() => setCartOpen(true)}
+            className="flex h-[50px] w-full items-center justify-between rounded-full bg-[var(--brand-accent)] px-4 text-white shadow-[0_10px_26px_rgba(255,86,42,0.34)] transition-opacity active:opacity-90"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="ltr-num inline-flex h-7 min-w-[28px] items-center justify-center rounded-full bg-white px-2 text-xs font-extrabold text-[var(--brand-accent)]">
+                {totalItemCount}
+              </span>
+              <span className="text-sm font-extrabold">عرض السلة والدفع</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="tabular text-sm font-extrabold">{formatIQD(grandTotal)}</span>
+              <ArrowLeft size={16} weight="bold" />
+            </div>
+          </button>
+        </div>
+      )}
+
+      {/* Native-Style 4-Tab Bottom Navigation */}
+      <nav
+        aria-label="التنقل السفلي"
+        className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-[448px] border-t border-[#EAE3DE] bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md"
+      >
+        <div className="grid h-[58px] grid-cols-4 items-center">
+          <button
+            type="button"
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            className="flex flex-col items-center justify-center gap-0.5 text-[var(--brand-accent)]"
+          >
+            <House size={20} weight="fill" />
+            <span className="text-[10.5px] font-bold">المنيو</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenCartBar}
+            className="relative flex flex-col items-center justify-center gap-0.5 text-[#6E605B] hover:text-[#1A0E0C]"
+          >
+            <div className="relative">
+              <ShoppingBag size={20} weight="bold" />
+              {totalItemCount > 0 && (
+                <span className="ltr-num absolute -top-1.5 -left-2.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-[var(--brand-accent)] px-1 text-[9.5px] font-bold text-white">
+                  {totalItemCount}
+                </span>
+              )}
+            </div>
+            <span className="text-[10.5px] font-bold">السلة</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTrackerOpen(true)}
+            className="flex flex-col items-center justify-center gap-0.5 text-[#6E605B] hover:text-[#1A0E0C]"
+          >
+            <Receipt size={20} weight="bold" />
+            <span className="text-[10.5px] font-bold">
+              {trackedOrder ? `#${trackedOrder.code}` : 'الطلب'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onGoAdmin}
+            className="relative flex flex-col items-center justify-center gap-0.5 text-[#6E605B] hover:text-[#1A0E0C]"
+          >
+            <div className="relative">
+              <ChefHat size={20} weight="bold" />
+              {activeOrdersCount > 0 && (
+                <span className="ltr-num absolute -top-1.5 -left-2.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-[#1A0E0C] px-1 text-[9.5px] font-bold text-white">
+                  {activeOrdersCount}
+                </span>
+              )}
+            </div>
+            <span className="text-[10.5px] font-bold">الإدارة</span>
+          </button>
+        </div>
+      </nav>
+    </div>
+  );
+
+  // =========================================================================
+  // THEME 3: 2GUYS STYLE (Botanical Deep Forest Green #193F32 + Coral #E6624D)
+  // =========================================================================
+  const renderTwoGuysTheme = () => {
+    let runningIdx = 0;
+
+    return (
+      <div
+        style={{ '--brand-accent': themeAccent }}
+        className="theme-twoguys min-h-dvh bg-[#193F32] pb-28 text-[#F6EFE4]"
+      >
+        <div className="mx-auto w-full max-w-[480px] px-4">
+          {/* Minimal Non-Sticky Top Bar */}
+          <header className="flex items-center justify-between gap-2 pt-4 pb-3.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-[#F6EFE4]/20 bg-[#10291F]">
+                <img
+                  src={storeInfo.logoImage}
+                  alt={storeInfo.nameEn}
+                  className="h-full w-full object-cover"
+                />
+              </div>
+              <div className="min-w-0 leading-none">
+                <div className="truncate text-[19px] font-bold tracking-tight text-[#F6EFE4]">
+                  {storeInfo.nameAr}
+                </div>
+                <div className="mt-1 truncate font-mono text-[10.5px] font-bold tracking-[0.16em] text-[var(--brand-accent)] uppercase">
+                  {storeInfo.nameEn}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/55 px-2.5 py-1.5 text-[10.5px] font-medium text-[#F6EFE4]/85">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]" />
+                <span className="max-w-[96px] truncate sm:max-w-[140px]">
+                  {storeInfo.addressShort}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setTrackerOpen(true)}
+                aria-label="تتبع الطلب"
+                className="grid h-9 w-9 place-items-center rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/60 text-[#F6EFE4] transition-colors hover:bg-[#22503F]"
+              >
+                <Receipt size={16} weight="bold" />
+              </button>
+              <button
+                type="button"
+                onClick={onGoAdmin}
+                aria-label="لوحة الإدارة"
+                className="relative grid h-9 w-9 place-items-center rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/60 text-[#F6EFE4] transition-colors hover:bg-[#22503F]"
+              >
+                <ChefHat size={16} weight="bold" />
+                {activeOrdersCount > 0 && (
+                  <span className="ltr-num absolute -top-1 -left-1 grid h-4.5 min-w-[18px] place-items-center rounded-full bg-[var(--brand-accent)] px-1 text-[10px] font-bold text-[#F6EFE4]">
+                    {activeOrdersCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </header>
+
+          {/* Editorial Rounded-[30px] Poster Hero Card */}
+          <section className="relative flex aspect-[4/4.1] w-full flex-col justify-end overflow-hidden rounded-[30px] border border-[#F6EFE4]/12 bg-[#10291F] p-5 sm:aspect-[4/3.6]">
+            <img
+              src={heroImage}
+              alt={storeInfo.nameAr}
+              className="absolute inset-0 h-full w-full object-cover object-center"
+            />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#10291F]/15 via-[#10291F]/50 to-[#10291F]/95" />
+
+            <div className="relative z-10 space-y-2.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--brand-accent)] px-3 py-1 text-[11px] font-bold text-[#F6EFE4] shadow-sm">
+                <Flame size={13} weight="fill" />
+                <span>
+                  {storeInfo.subtitleAr} · {settings.isOpen ? 'مفتوح الآن' : 'مغلق'}
+                </span>
+              </div>
+
+              <h1 className="m-0 text-[34px] font-bold leading-[1.06] tracking-[-0.02em] text-[#F6EFE4] sm:text-[40px]">
+                {storeInfo.nameAr}{' '}
+                <span className="text-[var(--brand-accent)]">على أصوله.</span>
+              </h1>
+
+              <p className="m-0 max-w-[92%] text-[13.5px] leading-relaxed text-[#F6EFE4]/75">
+                {storeInfo.tagline} · {storeInfo.addressShort}
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                <a
+                  href="#twoguys-menu"
+                  className="inline-flex h-11 items-center gap-2 rounded-full bg-[var(--brand-accent)] px-6 text-sm font-bold text-[#F6EFE4] shadow-md transition-opacity active:opacity-90"
+                >
+                  <span>اطلب هسه</span>
+                  <ArrowLeft size={15} weight="bold" />
+                </a>
+
+                <span className="inline-flex h-11 items-center gap-1.5 rounded-full border border-[#F6EFE4]/15 bg-[#193F32]/80 px-3.5 text-xs font-medium text-[#F6EFE4]/90 backdrop-blur-sm">
+                  <Clock size={14} weight="bold" className="text-[var(--brand-accent)]" />
+                  <span>{storeInfo.hoursText}</span>
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* Sticky Category Pill Bar */}
+          <nav
+            id="twoguys-menu"
+            aria-label="أقسام المنيو"
+            className="sticky top-0 z-30 -mx-4 mt-3 bg-[#193F32]/95 px-4 py-3 backdrop-blur-md"
+          >
+            <div className="no-scrollbar flex items-center gap-2 overflow-x-auto">
+              {[
+                { id: 'all', label: 'الكل' },
+                ...categories.map((c) => ({ id: c.id, label: c.nameAr })),
+              ].map((tab) => {
+                const active = activeCategory === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveCategory(tab.id)}
+                    className={cn(
+                      'h-10 shrink-0 rounded-full px-4 text-[13px] font-semibold whitespace-nowrap transition-colors',
+                      active
+                        ? 'bg-[#F6EFE4] font-bold text-[#193F32] shadow-xs'
+                        : 'border border-[#F6EFE4]/15 bg-transparent text-[#F6EFE4]/80 hover:border-[#F6EFE4]/35'
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+
+          {/* 2-Column Protruding Circular Cutout Cards + Solo Full-Width Card */}
+          <div className="space-y-7 pt-2">
+            {groupedSections.map((sec) => {
+              const secStart = runningIdx + 1;
+              const secEnd = runningIdx + sec.items.length;
+              return (
+                <section key={sec.id}>
+                  <div className="mb-1 flex items-baseline justify-between">
+                    <h2 className="m-0 text-[26px] font-bold tracking-tight text-[#F6EFE4]">
+                      {sec.nameAr}
+                    </h2>
+                    <span className="ltr-num font-mono text-[11px] font-bold tracking-[0.14em] text-[var(--brand-accent)] uppercase">
+                      {String(secStart).padStart(2, '0')} — {String(secEnd).padStart(2, '0')}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-12 pt-11">
+                    {sec.items.map((item, idx) => {
+                      runningIdx += 1;
+                      const itemNumber = String(runningIdx).padStart(2, '0');
+                      const qty = qtyByItem[item.id] || 0;
+                      const isOddTail = sec.items.length % 2 === 1 && idx === sec.items.length - 1;
+
+                      if (isOddTail) {
+                        return (
+                          <article
+                            key={item.id}
+                            onClick={() => item.available && openCustomizeSheet(item)}
+                            className={cn(
+                              'col-span-2 -mt-4 flex cursor-pointer items-center justify-between gap-3.5 rounded-[26px] border border-[#F6EFE4]/12 bg-[#22503F] p-3.5 transition-colors hover:bg-[#285A48]',
+                              !item.available && 'cursor-not-allowed opacity-45'
+                            )}
+                          >
+                            <div className="flex min-w-0 items-center gap-3.5">
+                              <div className="relative h-[86px] w-[86px] shrink-0 overflow-hidden rounded-full bg-[#10291F] shadow-[0_12px_18px_rgba(0,0,0,0.42)] ring-2 ring-[#F6EFE4]/15">
+                                <img
+                                  src={item.image}
+                                  alt={item.nameAr}
+                                  loading="lazy"
+                                  className="h-full w-full object-cover"
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-mono text-[10.5px] font-bold text-[var(--brand-accent)]">
+                                  {itemNumber}
+                                </div>
+                                <h3 className="m-0 truncate text-[16px] font-bold text-[#F6EFE4]">
+                                  {item.nameAr}
+                                </h3>
+                                {item.nameEn && (
+                                  <div className="mt-0.5 truncate text-[10px] font-medium tracking-[0.14em] text-[#F6EFE4]/55 uppercase">
+                                    {item.nameEn}
+                                  </div>
+                                )}
+                                <div className="tabular mt-2 text-[14px] font-bold text-[#F6EFE4]">
+                                  {formatIQD(item.price)}
+                                </div>
+                              </div>
+                            </div>
+
+                            {item.available && (
+                              <button
+                                type="button"
+                                aria-label={`إضافة ${item.nameAr}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  addToCart(item, [], 1);
+                                  toast.success(`تمت إضافة ${item.nameAr}`);
+                                }}
+                                className={cn(
+                                  'grid h-10 min-w-[40px] shrink-0 place-items-center rounded-full px-2.5 shadow-md transition-transform active:scale-92',
+                                  qty > 0
+                                    ? 'bg-[#F6EFE4] font-mono text-xs font-extrabold text-[#193F32]'
+                                    : 'bg-[var(--brand-accent)] text-[#F6EFE4]'
+                                )}
+                              >
+                                {qty > 0 ? qty : <Plus size={18} weight="bold" />}
+                              </button>
+                            )}
+                          </article>
+                        );
+                      }
+
+                      return (
+                        <article
+                          key={item.id}
+                          onClick={() => item.available && openCustomizeSheet(item)}
+                          className={cn(
+                            'relative flex cursor-pointer flex-col justify-between rounded-[26px] border border-[#F6EFE4]/12 bg-[#22503F] px-3 pt-2 pb-3.5 transition-colors hover:bg-[#285A48]',
+                            !item.available && 'cursor-not-allowed opacity-45'
+                          )}
+                        >
+                          <span className="ltr-num absolute top-3 right-3 font-mono text-[11px] font-bold text-[var(--brand-accent)]">
+                            {itemNumber}
+                          </span>
+
+                          {/* Protruding Circular Cutout Dish Photo */}
+                          <div className="mx-auto -mt-11 mb-2.5 h-[108px] w-[108px] shrink-0 overflow-hidden rounded-full bg-[#10291F] shadow-[0_14px_20px_rgba(0,0,0,0.44)] ring-2 ring-[#F6EFE4]/15 sm:h-[124px] sm:w-[124px]">
+                            <img
+                              src={item.image}
+                              alt={item.nameAr}
+                              loading="lazy"
+                              className="h-full w-full object-cover"
+                            />
+                          </div>
+
+                          <div className="min-w-0">
+                            <h3 className="m-0 line-clamp-1 text-[15px] font-bold leading-snug text-[#F6EFE4]">
+                              {item.nameAr}
+                            </h3>
+                            <div className="mt-0.5 truncate text-[10px] font-medium tracking-[0.14em] text-[#F6EFE4]/55 uppercase">
+                              {item.nameEn || 'SIGNATURE'}
+                            </div>
+                          </div>
+
+                          <div className="mt-3.5 flex items-center justify-between gap-1.5">
+                            <div className="min-w-0">
+                              <div className="tabular truncate text-[13.5px] font-bold text-[#F6EFE4]">
+                                {formatIQD(item.price)}
+                              </div>
+                              {item.originalPrice && (
+                                <div className="tabular text-[10.5px] text-[#F6EFE4]/45 line-through">
+                                  {formatIQD(item.originalPrice)}
+                                </div>
+                              )}
+                            </div>
+
+                            {item.available && (
+                              <button
+                                type="button"
+                                aria-label={`إضافة ${item.nameAr}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  addToCart(item, [], 1);
+                                  toast.success(`تمت إضافة ${item.nameAr}`);
+                                }}
+                                className={cn(
+                                  'grid h-9 min-w-[36px] shrink-0 place-items-center rounded-full px-2 shadow-sm transition-transform active:scale-92',
+                                  qty > 0
+                                    ? 'bg-[#F6EFE4] font-mono text-xs font-extrabold text-[#193F32]'
+                                    : 'bg-[var(--brand-accent)] text-[#F6EFE4]'
+                                )}
+                              >
+                                {qty > 0 ? qty : <Plus size={17} weight="bold" />}
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+
+          {/* Forest Contact & Location Footer Card */}
+          <footer className="mt-8 rounded-[26px] border border-[#F6EFE4]/12 bg-[#10291F] p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold text-[#F6EFE4]">{storeInfo.addressAr}</div>
+                <div className="mt-1 flex items-center gap-2 text-xs text-[#F6EFE4]/65">
+                  <Clock size={14} />
+                  <span>يومياً {storeInfo.hoursText}</span>
+                  <span>·</span>
+                  <span className="ltr-num font-mono">{storeInfo.phonePrimary}</span>
+                </div>
+              </div>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#22503F] px-2.5 py-1 text-[11px] font-bold text-[#F6EFE4]">
+                <Star size={12} weight="fill" className="text-[var(--brand-accent)]" />
+                {storeInfo.rating}
+              </span>
+            </div>
+
+            <div className="mt-3.5 grid grid-cols-3 gap-2">
+              <a
+                href={storeInfo.mapsUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-[#F6EFE4] text-xs font-bold text-[#193F32]"
+              >
+                <NavigationArrow size={14} weight="fill" />
+                <span>الخريطة</span>
+              </a>
+              <a
+                href={`tel:${storeInfo.phonePrimary}`}
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full border border-[#F6EFE4]/15 bg-[#22503F] text-xs font-bold text-[#F6EFE4]"
+              >
+                <Phone size={14} weight="bold" />
+                <span>اتصال</span>
+              </a>
+              <a
+                href={toWhatsappLink(storeInfo.phonePrimary)}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-[#25B864] text-xs font-bold text-white"
+              >
+                <WhatsappLogo size={15} weight="fill" />
+                <span>واتساب</span>
+              </a>
+            </div>
+          </footer>
+        </div>
+
+        {/* Floating Frosted-Glass Pill Bottom Cart Bar */}
+        {!cartOpen && (
+          <div className="fixed inset-x-0 bottom-3.5 z-40 mx-auto max-w-[448px] px-4 pb-[env(safe-area-inset-bottom)]">
+            <div className="flex items-center gap-2 rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/84 p-1.5 shadow-[0_14px_32px_rgba(0,0,0,0.45)] backdrop-blur-lg">
+              <button
+                type="button"
+                aria-label="أعلى الصفحة"
+                onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+                className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-[#22503F] text-[#F6EFE4] transition-colors hover:bg-[#285A48]"
+              >
+                <House size={20} weight="bold" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenCartBar}
+                className="flex h-12 flex-1 items-center justify-between rounded-full bg-[var(--brand-accent)] px-4 text-[#F6EFE4] transition-opacity active:opacity-90"
+              >
+                <div className="flex items-center gap-2">
+                  <ShoppingBag size={18} weight="bold" />
+                  <span className="text-sm font-bold">السلة</span>
+                  <span className="ltr-num inline-flex h-6 min-w-[24px] items-center justify-center rounded-full bg-[#F6EFE4] px-1.5 font-mono text-xs font-extrabold text-[#193F32]">
+                    {totalItemCount}
+                  </span>
+                </div>
+                <span className="tabular text-sm font-bold">{formatIQD(grandTotal)}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      {isTwoGuys ? renderTwoGuysTheme() : isJoe ? renderJoeBurgerTheme() : renderCleanTheme()}
+
+      {/* ==================== VAUL ITEM CUSTOMIZATION BOTTOM SHEET ==================== */}
+      <BottomSheet
+        open={Boolean(customizingItem)}
+        onOpenChange={(open) => !open && setCustomizingItem(null)}
+        title={customizingItem?.nameAr || ''}
+        hideHeader
+        tone={sheetTone}
+        accentColor={themeAccent}
+        footer={
+          customizingItem && (
+            <div className="flex items-center gap-3">
+              <div
+                className={cn(
+                  'inline-flex h-12 items-center gap-2 rounded-full border px-2',
+                  isTwoGuys
+                    ? 'border-[#F6EFE4]/15 bg-[#22503F]'
+                    : isJoe
+                    ? 'border-[#EAE3DE] bg-[#FAF0E8]'
+                    : 'rounded-xl border-[#E7E4DE] bg-[#FAF9F7]'
+                )}
+              >
+                <button
+                  type="button"
+                  aria-label="نقص"
+                  onClick={() => setModalQty((q) => Math.max(1, q - 1))}
+                  className={cn(
+                    'grid h-8 w-8 place-items-center rounded-full',
+                    isTwoGuys
+                      ? 'text-[#F6EFE4] hover:bg-[#10291F]'
+                      : 'text-[#141413] hover:bg-black/5'
+                  )}
+                >
+                  <Minus size={16} weight="bold" />
+                </button>
+                <span
+                  className={cn(
+                    'ltr-num min-w-[22px] text-center text-sm font-bold',
+                    isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]'
+                  )}
+                >
+                  {modalQty}
+                </span>
+                <button
+                  type="button"
+                  aria-label="زيادة"
+                  onClick={() => setModalQty((q) => Math.min(20, q + 1))}
+                  className={cn(
+                    'grid h-8 w-8 place-items-center rounded-full',
+                    isTwoGuys
+                      ? 'text-[#F6EFE4] hover:bg-[#10291F]'
+                      : 'text-[#141413] hover:bg-black/5'
+                  )}
+                >
+                  <Plus size={16} weight="bold" />
+                </button>
+              </div>
+
+              <Button
+                variant="brand"
+                size="lg"
+                className={cn('flex-1', (isJoe || isTwoGuys) && 'rounded-full')}
+                onClick={() => {
+                  addToCart(customizingItem, selectedAddonIds, modalQty);
+                  setCustomizingItem(null);
+                  toast.success(`تمت إضافة ${customizingItem.nameAr}`);
+                }}
+              >
+                <span>{isTwoGuys ? 'ضيف للسلة' : 'إضافة للسلة'}</span>
+                <span className="tabular">· {formatIQD(customizeTotal)}</span>
+              </Button>
+            </div>
+          )
+        }
+      >
+        {customizingItem && (
+          <div className="-mx-4 -mt-4">
+            <div
+              className={cn(
+                'relative h-52 w-full',
+                isTwoGuys ? 'bg-[#10291F]' : 'bg-[#F1EFEA]'
+              )}
+            >
+              <img
+                src={customizingItem.image}
+                alt={customizingItem.nameAr}
+                className="h-full w-full object-cover"
+              />
+              <button
+                type="button"
+                aria-label="إغلاق"
+                onClick={() => setCustomizingItem(null)}
+                className={cn(
+                  'absolute top-3 left-3 grid h-9 w-9 place-items-center rounded-full shadow-sm',
+                  isTwoGuys
+                    ? 'bg-[#10291F]/90 text-[#F6EFE4]'
+                    : 'bg-white/95 text-[#141413]'
+                )}
+              >
+                <X size={18} weight="bold" />
+              </button>
+            </div>
+
+            <div className="px-4 pt-4 pb-2">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3
+                    className={cn(
+                      'm-0 text-lg font-extrabold',
+                      isTwoGuys ? 'text-[#F6EFE4]' : isJoe ? 'text-[#1A0E0C]' : 'text-[#141413]'
+                    )}
+                  >
+                    {customizingItem.nameAr}
+                  </h3>
+                  {customizingItem.nameEn && (
+                    <div
+                      className={cn(
+                        'mt-0.5 text-[11px] font-semibold tracking-wider uppercase',
+                        isTwoGuys ? 'text-[#F6EFE4]/55' : 'text-[#8E8980]'
+                      )}
+                    >
+                      {customizingItem.nameEn}
+                    </div>
+                  )}
+                </div>
+                <span
+                  className={cn(
+                    'tabular shrink-0 text-base font-extrabold',
+                    isJoe
+                      ? 'text-[var(--brand-accent)]'
+                      : isTwoGuys
+                      ? 'text-[#F6EFE4]'
+                      : 'text-[#141413]'
+                  )}
+                >
+                  {formatIQD(customizingItem.price)}
+                </span>
+              </div>
+              <p
+                className={cn(
+                  'mt-1.5 text-[13px] leading-relaxed',
+                  isTwoGuys ? 'text-[#F6EFE4]/70' : isJoe ? 'text-[#6E605B]' : 'text-[#625E58]'
+                )}
+              >
+                {customizingItem.description}
+              </p>
+
+              {customizeAddonsList.length > 0 && (
+                <div className="mt-5">
+                  <div
+                    className={cn(
+                      'mb-2.5 text-xs font-bold',
+                      isTwoGuys ? 'text-[#F6EFE4]/65' : 'text-[#8E8980]'
+                    )}
+                  >
+                    {isJoe ? 'خله وجبة وإضافات اختيارية' : 'إضافات اختيارية'}
+                  </div>
+                  <div
+                    className={cn(
+                      'divide-y rounded-2xl border',
+                      isTwoGuys
+                        ? 'divide-[#F6EFE4]/10 border-[#F6EFE4]/12 bg-[#22503F]'
+                        : isJoe
+                        ? 'divide-[#EAE3DE] border-[#EAE3DE] bg-white'
+                        : 'divide-[#ECEAE4] border-[#ECEAE4] bg-white'
+                    )}
+                  >
+                    {customizeAddonsList.map((addon) => {
+                      const checked = selectedAddonIds.includes(addon.id);
+                      return (
+                        <button
+                          key={addon.id}
+                          type="button"
+                          onClick={() => toggleAddon(addon.id)}
+                          className={cn(
+                            'flex w-full items-center justify-between gap-3 px-3.5 py-3 text-right transition-colors',
+                            isTwoGuys ? 'active:bg-[#285A48]' : 'active:bg-[#FAF9F7]'
+                          )}
+                        >
+                          <div className="flex items-center gap-3">
+                            <span
+                              className={cn(
+                                'grid h-5 w-5 place-items-center rounded-md border transition-colors',
+                                checked
+                                  ? 'border-[var(--brand-accent)] bg-[var(--brand-accent)] text-white'
+                                  : isTwoGuys
+                                  ? 'border-[#F6EFE4]/30 bg-[#10291F]'
+                                  : 'border-[#CFCBC3] bg-white'
+                              )}
+                            >
+                              {checked && <Check size={13} weight="bold" />}
+                            </span>
+                            <span
+                              className={cn(
+                                'text-[13.5px] font-medium',
+                                isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]'
+                              )}
+                            >
+                              {addon.nameAr}
+                            </span>
+                          </div>
+                          <span
+                            className={cn(
+                              'tabular text-xs font-semibold',
+                              isTwoGuys ? 'text-[#F6EFE4]/75' : 'text-[#625E58]'
+                            )}
+                          >
+                            +{formatIQD(addon.price)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </BottomSheet>
+
+      {/* ==================== VAUL CHECKOUT BOTTOM SHEET ==================== */}
+      <BottomSheet
+        open={cartOpen}
+        onOpenChange={setCartOpen}
+        title={isTwoGuys ? 'سلتك والطلب' : 'سلة الطلبات'}
+        tone={sheetTone}
+        accentColor={themeAccent}
+        footer={
+          cartItemsEnriched.length > 0 && (
+            <Button
+              type="submit"
+              form="jamr-checkout"
+              variant="brand"
+              size="lg"
+              className={cn('w-full', (isJoe || isTwoGuys) && 'rounded-full')}
+              disabled={submitting || !settings.isOpen}
+            >
+              {submitting ? 'جاري إرسال الطلب...' : `تأكيد الطلب · ${formatIQD(grandTotal)}`}
+            </Button>
+          )
+        }
+      >
+        <form id="jamr-checkout" onSubmit={handleSubmitOrder} className="space-y-4">
+          {/* Cart Items */}
+          <div
+            className={cn(
+              'divide-y',
+              panelCls,
+              isTwoGuys
+                ? 'divide-[#F6EFE4]/10'
+                : isJoe
+                ? 'divide-[#EAE3DE]'
+                : 'divide-[#ECEAE4]'
+            )}
+          >
+            {cartItemsEnriched.map((entry) => (
+              <div key={entry.key} className="flex items-center justify-between gap-3 px-3.5 py-3">
+                <div className="min-w-0">
+                  <div
+                    className={cn(
+                      'text-[13.5px] font-bold',
+                      isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]'
+                    )}
+                  >
+                    {entry.item.nameAr}
+                  </div>
+                  {entry.chosenAddons.length > 0 && (
+                    <div
+                      className={cn(
+                        'mt-0.5 text-[11.5px]',
+                        isTwoGuys ? 'text-[#F6EFE4]/65' : 'text-[#625E58]'
+                      )}
+                    >
+                      + {entry.chosenAddons.map((a) => a.nameAr).join('، ')}
+                    </div>
+                  )}
+                  <div className="tabular mt-1 text-xs font-bold text-[var(--brand-accent)]">
+                    {formatIQD(entry.lineTotal)}
+                  </div>
+                </div>
+
+                <div
+                  className={cn(
+                    'inline-flex h-8 items-center gap-1.5 rounded-full border px-1',
+                    isTwoGuys
+                      ? 'border-[#F6EFE4]/15 bg-[#22503F]'
+                      : 'rounded-xl border-[#E7E4DE] bg-white'
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => updateCartQty(entry.key, -1)}
+                    className={cn(
+                      'grid h-6 w-6 place-items-center rounded-full',
+                      isTwoGuys
+                        ? 'text-[#F6EFE4] hover:bg-[#10291F]'
+                        : 'text-[#141413] hover:bg-[#F1EFEA]'
+                    )}
+                  >
+                    <Minus size={13} weight="bold" />
+                  </button>
+                  <span className="ltr-num min-w-[16px] text-center text-xs font-bold">
+                    {entry.quantity}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => updateCartQty(entry.key, 1)}
+                    className={cn(
+                      'grid h-6 w-6 place-items-center rounded-full',
+                      isTwoGuys
+                        ? 'text-[#F6EFE4] hover:bg-[#10291F]'
+                        : 'text-[#141413] hover:bg-[#F1EFEA]'
+                    )}
+                  >
+                    <Plus size={13} weight="bold" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Fulfillment Mode */}
+          <Tabs value={effectiveFulfillment} onValueChange={setFulfillmentType}>
+            <TabsList tone={sheetTone}>
+              <TabsTrigger value="delivery" tone={sheetTone} disabled={!settings.deliveryEnabled}>
+                <Moped size={15} weight="bold" />
+                <span>توصيل</span>
+              </TabsTrigger>
+              <TabsTrigger value="pickup" tone={sheetTone} disabled={!settings.pickupEnabled}>
+                <Storefront size={15} weight="bold" />
+                <span>استلام من الفرع</span>
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+
+          {/* Name & Phone */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className={labelCls}>الاسم *</label>
+              <input
+                required
+                placeholder="اسمك الكامل"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>رقم الموبايل *</label>
+              <input
+                required
+                inputMode="tel"
+                placeholder="077..."
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                className={cn('ltr-num font-mono', inputCls)}
+              />
+            </div>
+          </div>
+
+          {effectiveFulfillment === 'delivery' ? (
+            <div className={cn('space-y-2.5 p-3.5', panelCls)}>
+              <div>
+                <label className={labelCls}>
+                  {isJoe ? 'وين نوصل طلبك؟ (بغداد)' : 'المنطقة (بغداد)'}
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {BAGHDAD_AREAS.map((area) => (
+                    <button
+                      key={area}
+                      type="button"
+                      onClick={() => setDeliveryArea(area)}
+                      className={chipBtnCls(deliveryArea === area)}
+                    >
+                      {area}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  required
+                  placeholder="أو اكتب اسم المنطقة..."
+                  value={deliveryArea}
+                  onChange={(e) => setDeliveryArea(e.target.value)}
+                  className={cn('mt-2', inputCls)}
+                />
+              </div>
+
+              <input
+                placeholder="أقرب نقطة دالة / زقاق ودار"
+                value={deliveryLandmark}
+                onChange={(e) => setDeliveryLandmark(e.target.value)}
+                className={inputCls}
+              />
+
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <Button
+                  type="button"
+                  variant={isTwoGuys ? 'forestOutline' : 'outline'}
+                  size="sm"
+                  onClick={handleLocateMe}
+                >
+                  <NavigationArrow size={14} weight="fill" className="text-[var(--brand-accent)]" />
+                  <span>{gpsLocation ? 'تحديث موقع GPS' : 'إرفاق موقعي GPS'}</span>
+                </Button>
+                {gpsStatus && (
+                  <span
+                    className={cn(
+                      'text-xs font-semibold',
+                      isTwoGuys ? 'text-[#25B864]' : 'text-[#15803D]'
+                    )}
+                  >
+                    {gpsStatus}
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className={cn('space-y-3 p-3.5', panelCls)}>
+              <div>
+                <label className={labelCls}>وقت الاستلام</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {PICKUP_SLOTS.map((slot) => (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      onClick={() => setPickupSlot(slot.id)}
+                      className={chipBtnCls(pickupSlot === slot.id)}
+                    >
+                      {slot.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPickupStyle('counter')}
+                  className={cn(
+                    'flex h-10 items-center justify-center gap-1.5',
+                    chipBtnCls(pickupStyle === 'counter')
+                  )}
+                >
+                  <Storefront size={15} weight="bold" />
+                  <span>من الفرع</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickupStyle('curbside')}
+                  className={cn(
+                    'flex h-10 items-center justify-center gap-1.5',
+                    chipBtnCls(pickupStyle === 'curbside')
+                  )}
+                >
+                  <Car size={15} weight="bold" />
+                  <span>توصيل للسيارة</span>
+                </button>
+              </div>
+
+              {pickupStyle === 'curbside' && (
+                <input
+                  placeholder="نوع ولون السيارة"
+                  value={carDetails}
+                  onChange={(e) => setCarDetails(e.target.value)}
+                  className={inputCls}
+                />
+              )}
+            </div>
+          )}
+
+          {/* Payment */}
+          <div>
+            <label className={labelCls}>طريقة الدفع</label>
+            <div className="grid grid-cols-3 gap-2">
+              {PAYMENT_OPTIONS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setPaymentMethod(p.id)}
+                  className={cn('h-10', chipBtnCls(paymentMethod === p.id))}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <input
+            placeholder="ملاحظة للمطبخ (اختياري)"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            className={inputCls}
+          />
+
+          {/* Totals */}
+          <div className={cn('space-y-1.5 p-3.5 text-xs', panelCls)}>
+            <div
+              className={cn(
+                'flex justify-between',
+                isTwoGuys ? 'text-[#F6EFE4]/70' : 'text-[#625E58]'
+              )}
+            >
+              <span>المجموع الفرعي</span>
+              <span className="tabular font-semibold">{formatIQD(subtotal)}</span>
+            </div>
+            <div
+              className={cn(
+                'flex justify-between',
+                isTwoGuys ? 'text-[#F6EFE4]/70' : 'text-[#625E58]'
+              )}
+            >
+              <span>التوصيل</span>
+              <span
+                className={cn(
+                  'tabular font-semibold',
+                  deliveryFee === 0 && (isTwoGuys ? 'text-[#25B864]' : 'text-[#15803D]')
+                )}
+              >
+                {deliveryFee === 0 ? 'مجاني' : formatIQD(deliveryFee)}
+              </span>
+            </div>
+            <div
+              className={cn(
+                'flex justify-between border-t pt-2 text-sm font-extrabold',
+                isTwoGuys
+                  ? 'border-[#F6EFE4]/15 text-[#F6EFE4]'
+                  : 'border-[#E7E4DE] text-[#141413]'
+              )}
+            >
+              <span>الإجمالي</span>
+              <span className="tabular">{formatIQD(grandTotal)}</span>
+            </div>
+          </div>
+
+          {formError && (
+            <div className="rounded-xl border border-[#FECACA] bg-[#FDF2F1] px-3 py-2.5 text-xs font-semibold text-[#C8281D]">
+              {formError}
+            </div>
+          )}
+        </form>
+      </BottomSheet>
+
+      {/* ==================== VAUL LIVE ORDER TRACKER SHEET ==================== */}
+      <BottomSheet
+        open={trackerOpen}
+        onOpenChange={setTrackerOpen}
+        title="تتبع الطلب"
+        tone={sheetTone}
+        accentColor={themeAccent}
+      >
+        {trackedOrder ? (
+          <div className="space-y-4">
+            <div className={cn('flex items-center justify-between p-3.5', panelCls)}>
+              <div>
+                <div
+                  className={cn(
+                    'text-[11px]',
+                    isTwoGuys ? 'text-[#F6EFE4]/60' : 'text-[#8E8980]'
+                  )}
+                >
+                  رقم الطلب
+                </div>
+                <div
+                  className={cn(
+                    'ltr-num font-mono text-xl font-bold',
+                    isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]'
+                  )}
+                >
+                  #{trackedOrder.code}
+                </div>
+              </div>
+              <span
+                className={cn(
+                  'rounded-full border px-3 py-1 text-xs font-bold',
+                  ORDER_STATUS_META[trackedOrder.status]?.badgeClass
+                )}
+              >
+                {ORDER_STATUS_META[trackedOrder.status]?.label}
+              </span>
+            </div>
+
+            {trackedOrder.status !== 'cancelled' && (
+              <div className="grid grid-cols-4 gap-1.5">
+                {[
+                  { key: 'new', label: 'تم الاستلام' },
+                  { key: 'preparing', label: 'التحضير' },
+                  {
+                    key: 'ready',
+                    label: trackedOrder.fulfillmentType === 'delivery' ? 'بالطريق' : 'جاهز',
+                  },
+                  { key: 'completed', label: 'مكتمل' },
+                ].map((step, idx) => {
+                  const activeIdx = ORDER_STATUS_META[trackedOrder.status]?.stepIndex ?? 0;
+                  const reached = idx <= activeIdx;
+                  return (
+                    <div key={step.key} className="space-y-1.5 text-center">
+                      <div
+                        className={cn(
+                          'h-1.5 rounded-full transition-colors',
+                          reached
+                            ? 'bg-[var(--brand-accent)]'
+                            : isTwoGuys
+                            ? 'bg-[#22503F]'
+                            : 'bg-[#E7E4DE]'
+                        )}
+                      />
+                      <div
+                        className={cn(
+                          'text-[11px] font-semibold',
+                          reached
+                            ? isTwoGuys
+                              ? 'text-[#F6EFE4]'
+                              : 'text-[#141413]'
+                            : isTwoGuys
+                            ? 'text-[#F6EFE4]/45'
+                            : 'text-[#8E8980]'
+                        )}
+                      >
+                        {step.label}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div
+              className={cn(
+                'divide-y rounded-2xl border px-3.5',
+                isTwoGuys
+                  ? 'divide-[#F6EFE4]/10 border-[#F6EFE4]/12 bg-[#22503F]'
+                  : 'divide-[#ECEAE4] border-[#ECEAE4] bg-white'
+              )}
+            >
+              {trackedOrder.items.map((it, i) => (
+                <div key={i} className="flex justify-between py-2.5 text-xs">
+                  <span className={cn('font-medium', isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]')}>
+                    <strong className="ltr-num ml-1">{it.quantity}×</strong>
+                    {it.nameAr}
+                  </span>
+                  <span
+                    className={cn('tabular font-bold', isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]')}
+                  >
+                    {formatIQD(it.lineTotal)}
+                  </span>
+                </div>
+              ))}
+              <div className="flex justify-between py-3 text-sm font-extrabold">
+                <span className={isTwoGuys ? 'text-[#F6EFE4]/70' : 'text-[#625E58]'}>
+                  {PAYMENT_LABELS[trackedOrder.paymentMethod]}
+                </span>
+                <span className={cn('tabular', isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]')}>
+                  {formatIQD(trackedOrder.total)}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <a
+                href={toWhatsappLink(
+                  storeInfo.phonePrimary,
+                  buildWhatsappOrderText(trackedOrder, storeInfo)
+                )}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#15803D] text-xs font-bold text-white"
+              >
+                <WhatsappLogo size={17} weight="fill" />
+                <span>نسخة واتساب</span>
+              </a>
+              <Button variant={isTwoGuys ? 'forestOutline' : 'outline'} onClick={onGoAdmin}>
+                <ChefHat size={16} weight="bold" />
+                <span>لوحة الإدارة</span>
+              </Button>
+            </div>
+
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={onClearTrackedOrder}
+                className={cn(
+                  'text-xs font-medium underline underline-offset-4',
+                  isTwoGuys ? 'text-[#F6EFE4]/65' : 'text-[#8E8980]'
+                )}
+              >
+                تتبع رقم طلب آخر
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleLookupSubmit} className="space-y-3">
+            <div className="flex gap-2">
+              <input
+                placeholder="أدخل رقم الطلب (مثلاً JM-102)"
+                value={lookupCodeInput}
+                onChange={(e) => setLookupCodeInput(e.target.value)}
+                className={cn('ltr-num flex-1 font-mono', inputCls)}
+              />
+              <Button type="submit" variant={isTwoGuys ? 'forestPrimary' : 'primary'}>
+                بحث
+              </Button>
+            </div>
+            {lookupError && <p className="text-xs font-semibold text-[#C8281D]">{lookupError}</p>}
+          </form>
+        )}
+      </BottomSheet>
+    </>
+  );
+}
