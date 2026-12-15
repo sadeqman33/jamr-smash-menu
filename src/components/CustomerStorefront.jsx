@@ -210,7 +210,7 @@ export function CustomerStorefront({
   );
 
   const deliveryFee =
-    effectiveFulfillment === 'delivery'
+    effectiveFulfillment === 'delivery' && subtotal > 0
       ? subtotal >= settings.freeDeliveryThreshold
         ? 0
         : settings.deliveryFee
