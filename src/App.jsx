@@ -4,6 +4,7 @@ import { MaazabLanding } from './components/MaazabLanding';
 import { CustomerStorefront } from './components/CustomerStorefront';
 import { AdminDashboard } from './components/AdminDashboard';
 import { SuperAdminDashboard } from './components/SuperAdminDashboard';
+import { QrPagerView } from './components/QrPagerView';
 import { apiRequest, playOrderChime } from './lib/api';
 import { captureAttributionFromUrl } from './lib/tracking';
 
@@ -28,6 +29,32 @@ function parseLocation() {
   }
   if (pathname === '/checkout') {
     return { view: 'store', slug: 'jamr', previewTheme, offerId, promoCode, isCheckout: true };
+  }
+
+  const tenantPagerMatch = pathname.match(/^\/s\/([a-z0-9-]+)\/pager\/([A-Za-z0-9-]+)$/i);
+  if (tenantPagerMatch) {
+    return {
+      view: 'pager',
+      slug: tenantPagerMatch[1].toLowerCase(),
+      pagerCode: tenantPagerMatch[2].toUpperCase(),
+      previewTheme,
+      offerId,
+      promoCode,
+      isCheckout: false,
+    };
+  }
+
+  const legacyPagerMatch = pathname.match(/^\/pager\/([A-Za-z0-9-]+)$/i);
+  if (legacyPagerMatch) {
+    return {
+      view: 'pager',
+      slug: 'jamr',
+      pagerCode: legacyPagerMatch[1].toUpperCase(),
+      previewTheme,
+      offerId,
+      promoCode,
+      isCheckout: false,
+    };
   }
 
   const tenantAdminMatch = pathname.match(/^\/s\/([a-z0-9-]+)\/admin$/i);
@@ -103,6 +130,7 @@ export default function App() {
 
   const soundEnabledRef = useRef(soundEnabled);
   const knownCodesRef = useRef(new Set());
+  const knownApproachingRef = useRef(new Set());
   const adminInitializedRef = useRef(false);
 
   useEffect(() => {
@@ -179,8 +207,20 @@ export default function App() {
             toast.info(`طلب جديد #${o.code} — ${o.customerName}`);
           }
         }
+        const newlyApproaching = (res.orders || []).filter(
+          (o) => o.customerApproaching && !knownApproachingRef.current.has(o.code)
+        );
+        if (newlyApproaching.length > 0) {
+          if (soundEnabledRef.current) playOrderChime(false);
+          for (const o of newlyApproaching) {
+            toast.success(`🚗 الزبون وصل قرب الفرع — طلب #${o.code} (${o.customerName})`);
+          }
+        }
       }
       knownCodesRef.current = new Set((res.orders || []).map((o) => o.code));
+      knownApproachingRef.current = new Set(
+        (res.orders || []).filter((o) => o.customerApproaching).map((o) => o.code)
+      );
       adminInitializedRef.current = true;
     } catch (err) {
       if (err.status === 401) {
@@ -201,8 +241,10 @@ export default function App() {
     setTrackedOrder(null);
     adminInitializedRef.current = false;
     knownCodesRef.current = new Set();
+    knownApproachingRef.current = new Set();
 
     syncBootstrap(activeSlug).then(async () => {
+      if (loc.view === 'pager') return;
       if (loc.view === 'admin') {
         const sess = await apiRequest(`/api/s/${activeSlug}/admin/session`).catch(() => ({
           authenticated: false,
@@ -252,6 +294,11 @@ export default function App() {
       es.addEventListener('order:updated', (e) => {
         const data = JSON.parse(e.data);
         if (loc.view === 'admin' && adminAuthenticated) {
+          if (data.order?.customerApproaching && !knownApproachingRef.current.has(data.order.code)) {
+            knownApproachingRef.current.add(data.order.code);
+            if (soundEnabledRef.current) playOrderChime(false);
+            toast.success(`🚗 الزبون وصل قرب الفرع — طلب #${data.order.code}`);
+          }
           setOrders((prev) => prev.map((o) => (o.code === data.order.code ? data.order : o)));
           if (data.stats) setStats(data.stats);
         }
@@ -327,6 +374,7 @@ export default function App() {
     const activeTheme = loc.previewTheme || settings.theme;
     if (metaTheme) {
       if (loc.view === 'admin') metaTheme.setAttribute('content', '#FFFFFF');
+      else if (loc.view === 'pager') metaTheme.setAttribute('content', '#161514');
       else if (activeTheme === 'twoguys') metaTheme.setAttribute('content', '#193F32');
       else if (activeTheme === 'joeburger') metaTheme.setAttribute('content', '#FEFBF8');
       else metaTheme.setAttribute('content', '#FFFFFF');
@@ -404,7 +452,14 @@ export default function App() {
     <>
       <Toaster position="top-center" dir="rtl" richColors />
 
-      {loc.view === 'admin' ? (
+      {loc.view === 'pager' ? (
+        <QrPagerView
+          tenantSlug={activeSlug}
+          pagerCode={loc.pagerCode}
+          bootData={bootData}
+          onOpenMenu={() => navigatePath(`/s/${activeSlug}`)}
+        />
+      ) : loc.view === 'admin' ? (
         <AdminDashboard
           tenantSlug={activeSlug}
           tenantMeta={bootData.tenant}

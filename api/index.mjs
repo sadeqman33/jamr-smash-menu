@@ -193,7 +193,7 @@ async function ensureNeonSchema(sql) {
     if (existing.storeInfo?.coverImage) upgraded.storeInfo.coverImage = existing.storeInfo.coverImage;
     if (existing.storeInfo?.accentColor) upgraded.storeInfo.accentColor = existing.storeInfo.accentColor;
     if (existing.settings?.theme) upgraded.settings.theme = existing.settings.theme;
-    upgraded.nextOrderSeq = Math.max(110, Number(existing.nextOrderSeq || 110));
+    upgraded.nextOrderSeq = Math.max(111, Number(existing.nextOrderSeq || 111));
     upgraded.settings.seedVersion = SHOWROOM_SEED_VERSION;
 
     await sql`
@@ -438,19 +438,30 @@ function createNeonAdapter(sql) {
       `;
     },
 
-    async updateOrderStatus(slug, code, status) {
+    async updateOrder(slug, code, patch) {
       await ensureNeonSchema(sql);
       const existing = await this.getOrderByCode(slug, code);
       if (!existing) return null;
-      const updated = { ...existing, status, updatedAt: new Date().toISOString() };
+      const updated = {
+        ...existing,
+        ...(patch && typeof patch === 'object' ? patch : {}),
+        code: existing.code,
+        updatedAt: new Date().toISOString(),
+      };
       await sql`
         UPDATE maazab_orders
-        SET status = ${status},
+        SET status = ${updated.status},
+            customer_phone = ${String(updated.customerPhone || '')},
+            total = ${Math.round(Number(updated.total || 0))},
             data = ${JSON.stringify(updated)}::jsonb,
             updated_at = NOW()
         WHERE tenant_slug = ${slug} AND UPPER(code) = ${code.toUpperCase()}
       `;
       return updated;
+    },
+
+    async updateOrderStatus(slug, code, status) {
+      return this.updateOrder(slug, code, { status });
     },
   };
 }
@@ -528,12 +539,14 @@ function createMemoryAdapter() {
       if (!mem.ordersByTenant[slug]) mem.ordersByTenant[slug] = [];
       mem.ordersByTenant[slug].unshift(order);
     },
-    async updateOrderStatus(slug, code, status) {
+    async updateOrder(slug, code, patch) {
       const order = (mem.ordersByTenant[slug] || []).find((o) => o.code.toUpperCase() === code.toUpperCase());
       if (!order) return null;
-      order.status = status;
-      order.updatedAt = new Date().toISOString();
+      Object.assign(order, patch || {}, { code: order.code, updatedAt: new Date().toISOString() });
       return order;
+    },
+    async updateOrderStatus(slug, code, status) {
+      return this.updateOrder(slug, code, { status });
     },
   };
 }

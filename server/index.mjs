@@ -85,7 +85,7 @@ function ensureStore() {
         if (existing.storeInfo?.coverImage) upgraded.storeInfo.coverImage = existing.storeInfo.coverImage;
         if (existing.storeInfo?.accentColor) upgraded.storeInfo.accentColor = existing.storeInfo.accentColor;
         if (existing.settings?.theme) upgraded.settings.theme = existing.settings.theme;
-        upgraded.nextOrderSeq = Math.max(110, Number(existing.nextOrderSeq || 110));
+        upgraded.nextOrderSeq = Math.max(111, Number(existing.nextOrderSeq || 111));
         upgraded.settings.seedVersion = SHOWROOM_SEED_VERSION;
         parsed.tenants.jamr.data = upgraded;
         parsed.ordersByTenant.jamr = structuredClone(INITIAL_STORE.orders || []);
@@ -226,15 +226,17 @@ const fileAdapter = {
     db.ordersByTenant[slug].unshift(order);
     saveStore();
   },
-  async updateOrderStatus(slug, code, status) {
+  async updateOrder(slug, code, patch) {
     const order = (db.ordersByTenant[slug] || []).find(
       (o) => o.code.toUpperCase() === code.toUpperCase()
     );
     if (!order) return null;
-    order.status = status;
-    order.updatedAt = new Date().toISOString();
+    Object.assign(order, patch || {}, { code: order.code, updatedAt: new Date().toISOString() });
     saveStore();
     return order;
+  },
+  async updateOrderStatus(slug, code, status) {
+    return this.updateOrder(slug, code, { status });
   },
 };
 

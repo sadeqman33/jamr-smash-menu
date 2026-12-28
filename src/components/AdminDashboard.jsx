@@ -2,13 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Bell,
+  BellRinging,
   BellSlash,
+  Broadcast,
   Moped,
   CheckCircle,
   Clock,
   ArrowSquareOut,
   Flame,
   MapPin,
+  NavigationArrow,
+  PaperPlaneTilt,
   WhatsappLogo,
   Phone,
   Plus,
@@ -229,6 +233,23 @@ export function AdminDashboard({
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
 
+  // 1-Tap Cashier QR Pager State
+  const [creatingPager, setCreatingPager] = useState(false);
+  const [pagerModalOrder, setPagerModalOrder] = useState(null);
+  const [pagerQrDataUrl, setPagerQrDataUrl] = useState('');
+  const [ringingOrderCode, setRingingOrderCode] = useState('');
+
+  // Nearby Neighbors Radar & WhatsApp Automation State
+  const [nearbyMaxKm, setNearbyMaxKm] = useState(2);
+  const [nearbyInactiveDays, setNearbyInactiveDays] = useState(7);
+  const [nearbyBranchId, setNearbyBranchId] = useState('all');
+  const [nearbyPromoCode, setNearbyPromoCode] = useState('');
+  const [nearbyData, setNearbyData] = useState({ customers: [], summary: null });
+  const [loadingNearby, setLoadingNearby] = useState(false);
+  const [sentNearbyPhones, setSentNearbyPhones] = useState(() => new Set());
+  const [sendingBatchWa, setSendingBatchWa] = useState(false);
+  const [whatsappTokenDraft, setWhatsappTokenDraft] = useState('');
+
   // Menu Editor
   const [priceDrafts, setPriceDrafts] = useState({});
   const [uploadingItemId, setUploadingItemId] = useState('');
@@ -342,13 +363,16 @@ export function AdminDashboard({
   }, [tenantSlug]);
 
   useEffect(() => {
-    if (!qrModalOpen) return;
+    if (!qrModalOpen && !pagerModalOrder) return;
     const onKey = (ev) => {
-      if (ev.key === 'Escape') setQrModalOpen(false);
+      if (ev.key === 'Escape') {
+        setQrModalOpen(false);
+        setPagerModalOrder(null);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [qrModalOpen]);
+  }, [qrModalOpen, pagerModalOrder]);
 
   useEffect(() => {
     if (!qrModalOpen || !publicMenuUrl) return;
@@ -360,6 +384,59 @@ export function AdminDashboard({
       .then(setQrDataUrl)
       .catch(() => {});
   }, [qrModalOpen, publicMenuUrl]);
+
+  const pagerModalUrl = useMemo(() => {
+    if (!pagerModalOrder || typeof window === 'undefined') return '';
+    return `${window.location.origin}/s/${tenantSlug}/pager/${pagerModalOrder.code}`;
+  }, [pagerModalOrder, tenantSlug]);
+
+  useEffect(() => {
+    if (!pagerModalUrl) {
+      setPagerQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(pagerModalUrl, {
+      width: 720,
+      margin: 2,
+      color: { dark: '#141413', light: '#FFFFFF' },
+    })
+      .then(setPagerQrDataUrl)
+      .catch(() => {});
+  }, [pagerModalUrl]);
+
+  // Load Nearby Neighbors Radar when Tab 4 opens or filters change
+  useEffect(() => {
+    if (!adminAuthenticated || activeTab !== 'marketing' || !features.proximityMarketing) return;
+    let cancelled = false;
+    setLoadingNearby(true);
+    const qs = new URLSearchParams({
+      maxKm: String(nearbyMaxKm),
+      inactiveDays: String(nearbyInactiveDays),
+      branchId: nearbyBranchId,
+      promoCode: nearbyPromoCode,
+    });
+    apiRequest(`/api/s/${tenantSlug}/customers/nearby?${qs.toString()}`)
+      .then((res) => {
+        if (!cancelled) setNearbyData({ customers: res.customers || [], summary: res.summary || null });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingNearby(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    adminAuthenticated,
+    activeTab,
+    features.proximityMarketing,
+    tenantSlug,
+    nearbyMaxKm,
+    nearbyInactiveDays,
+    nearbyBranchId,
+    nearbyPromoCode,
+    orders.length,
+  ]);
 
   const filteredOrders = useMemo(() => {
     return orders.filter((o) => {
@@ -490,6 +567,107 @@ export function AdminDashboard({
     w.document.close();
     w.focus();
     setTimeout(() => w.print(), 200);
+  }
+
+  async function handleCreateQuickPager() {
+    if (!features.qrPager) {
+      toast.error('البيجر الرقمي بالـ QR متاح ابتداءً من باقة مَعزَب عَزيمة');
+      return;
+    }
+    setCreatingPager(true);
+    try {
+      const res = await apiRequest(`/api/s/${tenantSlug}/pagers`, {
+        method: 'POST',
+        body: JSON.stringify({ branchId: branches[0]?.id || 'main' }),
+      });
+      await onSyncNow?.();
+      setPagerModalOrder(res.order);
+      toast.success(`تم إصدار تذكرة البيجر #${res.order.code}`);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setCreatingPager(false);
+    }
+  }
+
+  async function handleRingPager(order, markReady = false) {
+    setRingingOrderCode(order.code);
+    try {
+      const res = await apiRequest(`/api/s/${tenantSlug}/orders/${order.code}/ring`, {
+        method: 'POST',
+        body: JSON.stringify({ markReady }),
+      });
+      await onSyncNow?.();
+      toast.success(
+        res.whatsapp?.sent
+          ? `🔔 تم رنين بيجر #${order.code} + إرسال واتساب آلي!`
+          : `🔔 تم إرسال رنين النداء للبيجر #${order.code}!`
+      );
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setRingingOrderCode('');
+    }
+  }
+
+  function printPagerTicket(order, qrUrl) {
+    const w = window.open('', '_blank', 'width=340,height=560');
+    if (!w) return;
+    const paper = settings?.thermalPaperWidth === '80mm' ? '80mm' : '58mm';
+    const maxPx = paper === '80mm' ? '300px' : '216px';
+    w.document.write(`
+      <html lang="ar" dir="rtl">
+        <head>
+          <meta charset="utf-8" />
+          <title>بيجر #${order.code}</title>
+          <style>
+            @page { size: ${paper} auto; margin: 0; }
+            body { font-family: Arial, sans-serif; padding: 12px; color: #000; max-width: ${maxPx}; margin: auto; text-align: center; }
+            h2 { margin: 2px 0; font-size: 16px; }
+            .code { font-size: 36px; font-weight: 900; letter-spacing: 1px; margin: 6px 0; }
+            img { width: 170px; height: 170px; margin: 8px auto; display: block; }
+            p { font-size: 11px; line-height: 1.5; margin: 6px 0; font-weight: 700; }
+            hr { border: none; border-top: 1px dashed #000; margin: 8px 0; }
+          </style>
+        </head>
+        <body>
+          <h2>${storeInfo.nameAr}</h2>
+          <div style="font-size:11px;">${order.branchNameAr || ''}</div>
+          <hr />
+          <div style="font-size:12px;font-weight:700;">تذكرة استلام (بيجر رقمي)</div>
+          <div class="code" dir="ltr">#${order.code}</div>
+          ${qrUrl ? `<img src="${qrUrl}" alt="QR" />` : ''}
+          <p>امسح الباركود بكاميرا موبايلك<br/>ليرن جوالك فور جاهزية الطلب<br/>+ اكسب ختم ولاء 🎁</p>
+          <hr />
+          <div style="font-size:10px;">${formatClock(order.createdAt)} · مَعزَب POS</div>
+        </body>
+      </html>
+    `);
+    w.document.close();
+    w.focus();
+    setTimeout(() => w.print(), 220);
+  }
+
+  async function handleSendBatchNearbyWhatsapp() {
+    if (!nearbyData.customers.length) return;
+    setSendingBatchWa(true);
+    try {
+      const res = await apiRequest(`/api/s/${tenantSlug}/whatsapp/send`, {
+        method: 'POST',
+        body: JSON.stringify({
+          recipients: nearbyData.customers.map((c) => ({
+            phone: c.phone,
+            customerName: c.customerName,
+            message: c.whatsappMessage,
+          })),
+        }),
+      });
+      toast.success(`تم إرسال ${res.sentCount} من ${res.attemptedCount} رسالة واتساب آلياً`);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setSendingBatchWa(false);
+    }
   }
 
   async function updateOrderStatus(order, status) {
@@ -684,15 +862,18 @@ export function AdminDashboard({
         deliveryFee: Number(settingsDraft.deliveryFee) || 0,
         freeDeliveryThreshold: Number(settingsDraft.freeDeliveryThreshold) || 0,
         loyaltyEveryNthOrder: Number(settingsDraft.loyaltyEveryNthOrder) || 5,
+        loyaltyDiscountAmount: Number(settingsDraft.loyaltyDiscountAmount) || 3000,
         ...extraPayload,
       };
       if (capiTokenDraft.trim()) payload.capiToken = capiTokenDraft.trim();
+      if (whatsappTokenDraft.trim()) payload.whatsappApiToken = whatsappTokenDraft.trim();
       if (newPinDraft.trim().length >= 4) payload.newAdminPin = newPinDraft.trim();
       await apiRequest(`/api/s/${tenantSlug}/settings`, {
         method: 'PATCH',
         body: JSON.stringify(payload),
       });
       setCapiTokenDraft('');
+      setWhatsappTokenDraft('');
       setNewPinDraft('');
       await onSyncNow?.();
       toast.success('تم الحفظ بنجاح');
@@ -1077,6 +1258,34 @@ export function AdminDashboard({
         {/* ==================== TAB 1: LIVE ORDERS ==================== */}
         {activeTab === 'orders' && (
           <div>
+            {/* 1-Tap Cashier Digital QR Pager Action Strip */}
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E7E4DE] bg-white p-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#FDF2F1] text-[#C8281D]">
+                  <BellRinging size={19} weight="fill" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-[#141413]">
+                    البيجر الرقمي بالـ QR (بديل الأجهزة الهزّازة)
+                  </div>
+                  <div className="truncate text-[11px] text-[#625E58]">
+                    إصدار فوري لتذكرة صالة برقم متسلسل + QR على الشاشة والطباعة الحرارية
+                  </div>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="brand"
+                size="sm"
+                disabled={creatingPager}
+                onClick={handleCreateQuickPager}
+                className="w-full sm:w-auto"
+              >
+                <Plus size={15} weight="bold" />
+                <span>{creatingPager ? 'جاري الإصدار...' : '+ بيجر استلام سريع (QR)'}</span>
+              </Button>
+            </div>
+
             <div className="no-scrollbar mb-3 flex items-center gap-2 overflow-x-auto pb-1">
               {[
                 { id: 'all', label: `الكل (${orders.length})` },
@@ -1155,7 +1364,12 @@ export function AdminDashboard({
                             #{order.code}
                           </span>
                           <span className="inline-flex items-center gap-1 rounded-md bg-[#F1EFEA] px-2 py-0.5 text-[11px] font-semibold text-[#141413]">
-                            {order.fulfillmentType === 'delivery' ? (
+                            {order.isPager ? (
+                              <>
+                                <BellRinging size={13} weight="fill" className="text-[#C8281D]" />
+                                <span>بيجر QR</span>
+                              </>
+                            ) : order.fulfillmentType === 'delivery' ? (
                               <>
                                 <Moped size={13} weight="bold" />
                                 <span>توصيل</span>
@@ -1188,6 +1402,22 @@ export function AdminDashboard({
                           {meta.short}
                         </span>
                       </div>
+
+                      {/* Customer Approaching Curbside Alert Banner */}
+                      {order.customerApproaching && !['completed', 'cancelled'].includes(order.status) && (
+                        <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#86EFAC] bg-[#EEFBF3] px-3 py-2 text-xs font-extrabold text-[#14532D] animate-pulse">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Car size={16} weight="fill" className="text-[#15803D]" />
+                            <span>
+                              🚗 الزبون وصل قرب الباب!
+                              {order.approachingDistanceMeters
+                                ? ` (~${order.approachingDistanceMeters} م)`
+                                : ''}
+                            </span>
+                          </span>
+                          <span className="text-[10.5px] font-bold text-[#15803D]">استلام فوري</span>
+                        </div>
+                      )}
 
                       {/* Customer Block */}
                       <div className="mt-3 flex items-center justify-between gap-2">
@@ -1232,22 +1462,37 @@ export function AdminDashboard({
                         </div>
 
                         <div className="flex shrink-0 items-center gap-1.5">
-                          <a
-                            href={`tel:${order.customerPhone}`}
-                            aria-label="اتصال"
-                            className="grid h-9 w-9 place-items-center rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-[#141413]"
-                          >
-                            <Phone size={16} weight="bold" />
-                          </a>
-                          <a
-                            href={toWhatsappLink(order.customerPhone, waText)}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label="واتساب"
-                            className="grid h-9 w-9 place-items-center rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-[#15803D]"
-                          >
-                            <WhatsappLogo size={17} weight="fill" />
-                          </a>
+                          {order.customerPhone && (
+                            <>
+                              <a
+                                href={`tel:${order.customerPhone}`}
+                                aria-label="اتصال"
+                                className="grid h-9 w-9 place-items-center rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-[#141413]"
+                              >
+                                <Phone size={16} weight="bold" />
+                              </a>
+                              <a
+                                href={toWhatsappLink(order.customerPhone, waText)}
+                                target="_blank"
+                                rel="noreferrer"
+                                aria-label="واتساب"
+                                className="grid h-9 w-9 place-items-center rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-[#15803D]"
+                              >
+                                <WhatsappLogo size={17} weight="fill" />
+                              </a>
+                            </>
+                          )}
+                          {order.fulfillmentType === 'pickup' && features.qrPager && (
+                            <button
+                              type="button"
+                              onClick={() => setPagerModalOrder(order)}
+                              aria-label="عرض QR البيجر"
+                              title="عرض وطباعة QR البيجر"
+                              className="grid h-9 w-9 place-items-center rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-[#141413]"
+                            >
+                              <QrCode size={16} weight="bold" />
+                            </button>
+                          )}
                           {order.gpsLocation && (
                             <a
                               href={`https://maps.google.com/?q=${order.gpsLocation.lat},${order.gpsLocation.lng}`}
@@ -1294,6 +1539,12 @@ export function AdminDashboard({
                           <div className="flex items-center justify-between py-1.5 text-xs font-bold text-[#15803D]">
                             <span>كود خصم ({order.promoCode})</span>
                             <span className="tabular">-{formatIQD(order.discountAmount)}</span>
+                          </div>
+                        )}
+                        {order.loyaltyDiscountAmount > 0 && (
+                          <div className="flex items-center justify-between py-1.5 text-xs font-bold text-[#15803D]">
+                            <span>🎁 خصم بطاقة الولاء</span>
+                            <span className="tabular">-{formatIQD(order.loyaltyDiscountAmount)}</span>
                           </div>
                         )}
                         <div className="flex items-center justify-between py-2.5 text-xs">
@@ -1352,6 +1603,23 @@ export function AdminDashboard({
                             <span>تم التسليم</span>
                           </Button>
                         )}
+
+                        {order.fulfillmentType === 'pickup' &&
+                          features.qrPager &&
+                          ['preparing', 'ready'].includes(order.status) && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={ringingOrderCode === order.code}
+                              onClick={() => handleRingPager(order, order.status === 'preparing')}
+                              aria-label="رنين البيجر"
+                              title="إرسال نداء/رنين لهاتف الزبون"
+                              className="h-10 shrink-0 px-2.5 text-xs font-bold text-[#B45309] border-[#F6D6A4] bg-[#FEF7EC]"
+                            >
+                              <BellRinging size={16} weight="fill" />
+                              <span>رنين</span>
+                            </Button>
+                          )}
 
                         {features.thermalPrint && (
                           <Button
@@ -2047,37 +2315,250 @@ export function AdminDashboard({
                 )}
               </div>
 
-              {/* Loyalty & Security PIN */}
-              <div className="grid grid-cols-1 gap-3 border-t border-[#ECEAE4] pt-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">
-                    نظام الولاء (توصيل مجاني كل X طلبات)
-                  </label>
-                  <input
-                    type="number"
-                    min={2}
-                    max={20}
-                    disabled={!features.loyalty}
-                    value={settingsDraft.loyaltyEveryNthOrder || 5}
-                    onChange={(e) =>
-                      setSettingsDraft({ ...settingsDraft, loyaltyEveryNthOrder: e.target.value })
-                    }
-                    className="ltr-num h-11 w-full rounded-xl border border-[#E7E4DE] px-3 font-mono text-sm outline-none disabled:opacity-50"
-                  />
+              {/* Visual Stamp Card Loyalty Settings (3 Reward Types) */}
+              <div className="space-y-3 border-t border-[#ECEAE4] pt-4">
+                <div className="flex items-center gap-2 text-sm font-extrabold text-[#141413]">
+                  <Gift size={17} weight="fill" className="text-[#C8281D]" />
+                  <span>إعدادات بطاقة أختام الولاء (Zero-Password)</span>
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">
-                    تغيير الرمز السري للوحة الإدارة (PIN جديد)
-                  </label>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    placeholder="اتركه فارغاً بدون تغيير (4 خانات+)"
-                    value={newPinDraft}
-                    onChange={(e) => setNewPinDraft(e.target.value)}
-                    className="ltr-num h-11 w-full rounded-xl border border-[#E7E4DE] px-3 font-mono text-sm outline-none focus:border-[#141413]"
+
+                {!features.loyalty ? (
+                  <PlanLockBanner
+                    requiredPlanLabel="دِيوان المَعزَب (بطاقة أختام الولاء)"
+                    salesWhatsapp={platform?.salesWhatsapp}
+                    storeName={storeInfo.nameAr}
                   />
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                        الهدية عند الطلب رقم (N)
+                      </label>
+                      <input
+                        type="number"
+                        min={2}
+                        max={20}
+                        value={settingsDraft.loyaltyEveryNthOrder || 5}
+                        onChange={(e) =>
+                          setSettingsDraft({ ...settingsDraft, loyaltyEveryNthOrder: e.target.value })
+                        }
+                        className="ltr-num h-11 w-full rounded-xl border border-[#E7E4DE] px-3 font-mono text-sm outline-none focus:border-[#141413]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                        نوع مكافأة الولاء
+                      </label>
+                      <select
+                        value={settingsDraft.loyaltyRewardType || 'free_delivery'}
+                        onChange={(e) =>
+                          setSettingsDraft({ ...settingsDraft, loyaltyRewardType: e.target.value })
+                        }
+                        className="h-11 w-full rounded-xl border border-[#E7E4DE] bg-white px-3 text-xs font-bold outline-none"
+                      >
+                        <option value="free_delivery">١. توصيل مجاني</option>
+                        <option value="fixed_discount">٢. خصم فوري ثابت (د.ع)</option>
+                        <option value="free_item">٣. وجبة أو مشروب هدية</option>
+                      </select>
+                    </div>
+
+                    {settingsDraft.loyaltyRewardType === 'fixed_discount' ? (
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                          قيمة الخصم الفوري (د.ع)
+                        </label>
+                        <input
+                          type="number"
+                          step={500}
+                          min={500}
+                          max={50000}
+                          value={settingsDraft.loyaltyDiscountAmount || 3000}
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              loyaltyDiscountAmount: e.target.value,
+                            })
+                          }
+                          className="ltr-num h-11 w-full rounded-xl border border-[#E7E4DE] px-3 font-mono text-sm outline-none focus:border-[#141413]"
+                        />
+                      </div>
+                    ) : settingsDraft.loyaltyRewardType === 'free_item' ? (
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                          الصنف المجاني الهدية
+                        </label>
+                        <select
+                          value={settingsDraft.loyaltyFreeItemId || menu[0]?.id || ''}
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              loyaltyFreeItemId: e.target.value,
+                            })
+                          }
+                          className="h-11 w-full rounded-xl border border-[#E7E4DE] bg-white px-3 text-xs font-bold outline-none"
+                        >
+                          {menu.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.nameAr} ({formatIQD(m.price)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <div className="flex items-end pb-2 text-[11px] font-semibold text-[#625E58]">
+                        تُحتسب الأختام فقط بعد ضغط الكاشير «تم التسليم» لمنع التلاعب.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Automated WhatsApp Gateway / Webhook Settings */}
+              <div className="space-y-3 border-t border-[#ECEAE4] pt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-[#141413]">
+                    <WhatsappLogo size={18} weight="fill" className="text-[#15803D]" />
+                    <span>ربط بوابة إشعارات الواتساب الآلية (البيجر والولاء)</span>
+                  </div>
+                  {settings?.hasWhatsappToken && settingsDraft.whatsappGatewayMode !== 'manual' && (
+                    <span className="rounded-md bg-[#EEFBF3] px-2 py-0.5 text-[10.5px] font-bold text-[#15803D]">
+                      بوابة مربوطة ✓
+                    </span>
+                  )}
                 </div>
+
+                {!features.whatsappAutomation ? (
+                  <PlanLockBanner
+                    requiredPlanLabel="دِيوان المَعزَب (ربط واتساب الآلي)"
+                    salesWhatsapp={platform?.salesWhatsapp}
+                    storeName={storeInfo.nameAr}
+                  />
+                ) : (
+                  <div className="space-y-3 rounded-xl border border-[#ECEAE4] bg-[#FAF9F7] p-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                          وضع الإرسال
+                        </label>
+                        <select
+                          value={settingsDraft.whatsappGatewayMode || 'manual'}
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              whatsappGatewayMode: e.target.value,
+                            })
+                          }
+                          className="h-10 w-full rounded-xl border border-[#E7E4DE] bg-white px-3 text-xs font-bold outline-none"
+                        >
+                          <option value="manual">الوضع المدمج المجاني (روابط wa.me السريعة)</option>
+                          <option value="ultramsg">UltraMsg API (إرسال آلي كامل)</option>
+                          <option value="cloud_api">Meta WhatsApp Cloud API (رسمي)</option>
+                          <option value="webhook">Webhook خارجي / Evolution API (HTTPS)</option>
+                        </select>
+                      </div>
+
+                      {settingsDraft.whatsappGatewayMode === 'webhook' ? (
+                        <div>
+                          <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                            رابط Webhook الآمن (https://)
+                          </label>
+                          <input
+                            placeholder="https://api.example.com/whatsapp/send"
+                            value={settingsDraft.whatsappWebhookUrl || ''}
+                            onChange={(e) =>
+                              setSettingsDraft({
+                                ...settingsDraft,
+                                whatsappWebhookUrl: e.target.value,
+                              })
+                            }
+                            className="ltr-num h-10 w-full rounded-xl border border-[#E7E4DE] bg-white px-3 font-mono text-xs outline-none"
+                          />
+                        </div>
+                      ) : settingsDraft.whatsappGatewayMode !== 'manual' ? (
+                        <div>
+                          <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                            {settingsDraft.whatsappGatewayMode === 'cloud_api'
+                              ? 'Phone Number ID (Meta)'
+                              : 'Instance ID (UltraMsg)'}
+                          </label>
+                          <input
+                            placeholder="instance12345"
+                            value={settingsDraft.whatsappInstanceId || ''}
+                            onChange={(e) =>
+                              setSettingsDraft({
+                                ...settingsDraft,
+                                whatsappInstanceId: e.target.value,
+                              })
+                            }
+                            className="ltr-num h-10 w-full rounded-xl border border-[#E7E4DE] bg-white px-3 font-mono text-xs outline-none"
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex items-center text-[11px] font-semibold text-[#625E58]">
+                          صفر كلفة وصفر خطر حظر — افتح الرسائل الجاهزة بنقرات متتالية من رادار الجيران بالأسفل.
+                        </div>
+                      )}
+                    </div>
+
+                    {settingsDraft.whatsappGatewayMode !== 'manual' && (
+                      <>
+                        <div>
+                          <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                            API Token / Bearer Secret
+                          </label>
+                          <input
+                            type="password"
+                            placeholder={
+                              settings?.hasWhatsappToken
+                                ? '•••••••• (اتركه فارغاً للإبقاء على التوكن الحالي)'
+                                : 'الصق توكن البوابة'
+                            }
+                            value={whatsappTokenDraft}
+                            onChange={(e) => setWhatsappTokenDraft(e.target.value)}
+                            className="ltr-num h-10 w-full rounded-xl border border-[#E7E4DE] bg-white px-3 font-mono text-xs outline-none"
+                          />
+                        </div>
+
+                        <div className="divide-y divide-[#E7E4DE] pt-1">
+                          <div className="flex items-center justify-between py-2 text-xs font-semibold text-[#141413]">
+                            <span>إرسال تنبيه واتساب تلقائي عند جاهزية البيجر / الطلب</span>
+                            <Switch
+                              checked={settingsDraft.whatsappAutoNotifyReady !== false}
+                              onCheckedChange={(v) =>
+                                setSettingsDraft({ ...settingsDraft, whatsappAutoNotifyReady: v })
+                              }
+                            />
+                          </div>
+                          <div className="flex items-center justify-between py-2 text-xs font-semibold text-[#141413]">
+                            <span>إرسال رسالة واتساب تلقائية عند كسب ختم ولاء جديد</span>
+                            <Switch
+                              checked={settingsDraft.whatsappAutoNotifyStamp !== false}
+                              onCheckedChange={(v) =>
+                                setSettingsDraft({ ...settingsDraft, whatsappAutoNotifyStamp: v })
+                              }
+                            />
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Security PIN */}
+              <div className="border-t border-[#ECEAE4] pt-4">
+                <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                  تغيير الرمز السري للوحة الإدارة (PIN جديد)
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  placeholder="اتركه فارغاً بدون تغيير (4 خانات+)"
+                  value={newPinDraft}
+                  onChange={(e) => setNewPinDraft(e.target.value)}
+                  className="ltr-num h-11 w-full rounded-xl border border-[#E7E4DE] px-3 font-mono text-sm outline-none focus:border-[#141413]"
+                />
               </div>
 
               <Button type="submit" variant="primary" size="lg" className="w-full" disabled={savingSettings}>
@@ -2085,6 +2566,181 @@ export function AdminDashboard({
                 <span>{savingSettings ? 'جاري الحفظ...' : 'حفظ جميع الإعدادات'}</span>
               </Button>
             </form>
+
+            {/* Nearby Neighbors Radar (<= 1-2 km) & WhatsApp Campaign Queue */}
+            <section className="space-y-3 rounded-2xl border border-[#E7E4DE] bg-white p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-extrabold text-[#141413]">
+                  <Broadcast size={18} weight="fill" className="text-[#C8281D]" />
+                  <span>رادار الجيران القريبين (١–٢ كم) وحملات الواتساب</span>
+                </div>
+                {features.proximityMarketing && nearbyData.summary && (
+                  <span className="rounded-full bg-[#EEFBF3] px-2.5 py-0.5 text-[11px] font-extrabold text-[#15803D]">
+                    {nearbyData.summary.totalMatched} زبون قريب مطابق
+                  </span>
+                )}
+              </div>
+
+              {!features.proximityMarketing ? (
+                <PlanLockBanner
+                  requiredPlanLabel="دِيوان المَعزَب (رادار الجيران والواتساب)"
+                  salesWhatsapp={platform?.salesWhatsapp}
+                  storeName={storeInfo.nameAr}
+                />
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#625E58]">
+                        نطاق المسافة
+                      </label>
+                      <select
+                        value={nearbyMaxKm}
+                        onChange={(e) => setNearbyMaxKm(Number(e.target.value))}
+                        className="h-10 w-full rounded-xl border border-[#E7E4DE] bg-white px-2.5 text-xs font-bold outline-none"
+                      >
+                        <option value={1}>ضمن 1 كم</option>
+                        <option value={2}>ضمن 2 كم</option>
+                        <option value={3}>ضمن 3 كم</option>
+                        <option value={5}>ضمن 5 كم</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#625E58]">
+                        لم يطلب منذ
+                      </label>
+                      <select
+                        value={nearbyInactiveDays}
+                        onChange={(e) => setNearbyInactiveDays(Number(e.target.value))}
+                        className="h-10 w-full rounded-xl border border-[#E7E4DE] bg-white px-2.5 text-xs font-bold outline-none"
+                      >
+                        <option value={0}>الكل (أي وقت)</option>
+                        <option value={7}>7 أيام فأكثر</option>
+                        <option value={14}>14 يوم فأكثر</option>
+                        <option value={30}>30 يوم فأكثر</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#625E58]">
+                        الفرع المستهدف
+                      </label>
+                      <select
+                        value={nearbyBranchId}
+                        onChange={(e) => setNearbyBranchId(e.target.value)}
+                        className="h-10 w-full rounded-xl border border-[#E7E4DE] bg-white px-2.5 text-xs font-bold outline-none"
+                      >
+                        <option value="all">كل الفروع</option>
+                        {branchesDraft.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.nameAr}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#625E58]">
+                        إرفاق كود خصم
+                      </label>
+                      <select
+                        value={nearbyPromoCode}
+                        onChange={(e) => setNearbyPromoCode(e.target.value)}
+                        className="h-10 w-full rounded-xl border border-[#E7E4DE] bg-white px-2.5 text-xs font-bold outline-none"
+                      >
+                        <option value="">بدون كود خصم</option>
+                        {promosDraft
+                          .filter((p) => p.active !== false)
+                          .map((p) => (
+                            <option key={p.code} value={p.code}>
+                              {p.code}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {loadingNearby ? (
+                    <div className="rounded-xl border border-[#ECEAE4] bg-[#FAF9F7] p-4 text-center text-xs text-[#8E8980]">
+                      جاري مسح الزبائن القريبين من الفرع...
+                    </div>
+                  ) : nearbyData.customers.length === 0 ? (
+                    <div className="rounded-xl border border-[#ECEAE4] bg-[#FAF9F7] p-4 text-center text-xs text-[#8E8980]">
+                      لا يوجد زبائن مطابقون لهذا الفلتر — وسّع نطاق المسافة أو اختر «الكل (أي وقت)».
+                    </div>
+                  ) : (
+                    <>
+                      <div className="divide-y divide-[#ECEAE4] rounded-xl border border-[#ECEAE4]">
+                        {nearbyData.customers.map((c) => {
+                          const opened = sentNearbyPhones.has(c.phone);
+                          return (
+                            <div
+                              key={c.phone}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-extrabold text-[#141413]">
+                                    {c.customerName}
+                                  </span>
+                                  <span className="rounded-md bg-[#FDF2F1] px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-[#C8281D]">
+                                    {c.distanceKm} كم
+                                  </span>
+                                  <span className="rounded-md bg-[#FAF9F7] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#625E58]">
+                                    {c.completedStamps} أختام
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[#625E58]">
+                                  {c.lastArea} · آخر طلب منذ {c.daysSinceLastOrder} يوم ·{' '}
+                                  <span className="ltr-num font-mono">{c.phone}</span>
+                                </div>
+                              </div>
+
+                              <a
+                                href={toWhatsappLink(c.phone, c.whatsappMessage)}
+                                target="_blank"
+                                rel="noreferrer"
+                                onClick={() =>
+                                  setSentNearbyPhones((prev) => new Set([...prev, c.phone]))
+                                }
+                                className={cn(
+                                  'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[11.5px] font-bold transition-colors',
+                                  opened
+                                    ? 'border border-[#BBE9CB] bg-[#EEFBF3] text-[#15803D]'
+                                    : 'bg-[#15803D] text-white'
+                                )}
+                              >
+                                <WhatsappLogo size={15} weight="fill" />
+                                <span>{opened ? 'تم الفتح ✓' : 'إرسال واتساب'}</span>
+                              </a>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {features.whatsappAutomation &&
+                        (settings?.whatsappGatewayMode || 'manual') !== 'manual' && (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            className="w-full"
+                            disabled={sendingBatchWa}
+                            onClick={handleSendBatchNearbyWhatsapp}
+                          >
+                            <PaperPlaneTilt size={16} weight="fill" />
+                            <span>
+                              {sendingBatchWa
+                                ? 'جاري الإرسال الآلي...'
+                                : `إرسال حملة الواتساب آلياً للكل (${nearbyData.customers.length} زبون)`}
+                            </span>
+                          </Button>
+                        )}
+                    </>
+                  )}
+                </>
+              )}
+            </section>
 
             {/* Promo Codes Manager */}
             <section className="space-y-3 rounded-2xl border border-[#E7E4DE] bg-white p-4">
@@ -2270,6 +2926,90 @@ export function AdminDashboard({
           </div>
         )}
       </main>
+
+      {/* ==================== 1-TAP CASHIER PAGER QR MODAL ==================== */}
+      {pagerModalOrder && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+        >
+          <div className="w-full max-w-[400px] rounded-[24px] bg-white p-5 text-[#141413] shadow-2xl">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="m-0 text-base font-extrabold">البيجر الرقمي السريع (QR)</h3>
+                <p className="m-0 text-[11.5px] text-[#8E8980]">
+                  خلّي الزبون يمسح الباركود بكاميرا موبايله أو اطبعله الوصل
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="إغلاق نافذة البيجر"
+                onClick={() => setPagerModalOrder(null)}
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[#F6F5F3] text-[#625E58]"
+              >
+                <X size={18} weight="bold" />
+              </button>
+            </div>
+
+            <div className="my-4 flex flex-col items-center rounded-2xl border border-[#ECEAE4] bg-[#FAF9F7] p-4 text-center">
+              <div className="text-[11px] font-bold text-[#625E58]">رقم تذكرة الاستلام</div>
+              <div className="ltr-num font-mono text-4xl font-black text-[#C8281D]">
+                #{pagerModalOrder.code}
+              </div>
+              {pagerQrDataUrl ? (
+                <img
+                  src={pagerQrDataUrl}
+                  alt={`QR #${pagerModalOrder.code}`}
+                  className="mt-3 h-52 w-52 rounded-xl border border-[#E7E4DE] bg-white p-2"
+                />
+              ) : (
+                <div className="mt-3 grid h-52 w-52 place-items-center text-xs text-[#8E8980]">
+                  جاري توليد QR البيجر...
+                </div>
+              )}
+              <div className="mt-2 text-[11px] font-semibold text-[#625E58]">
+                يرن موبايل الزبون ويهتز تلقائياً عند ضغط «جاهز للاستلام» 🔔
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {features.thermalPrint && (
+                <button
+                  type="button"
+                  onClick={() => printPagerTicket(pagerModalOrder, pagerQrDataUrl)}
+                  className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#141413] text-xs font-extrabold text-white"
+                >
+                  <Printer size={17} weight="bold" />
+                  <span>طباعة وصل البيجر الحراري ({settings?.thermalPaperWidth || '58mm'})</span>
+                </button>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <a
+                  href={`/s/${tenantSlug}/pager/${pagerModalOrder.code}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#E7E4DE] bg-white text-xs font-bold text-[#141413]"
+                >
+                  <ArrowSquareOut size={15} weight="bold" />
+                  <span>معاينة شاشة الزبون</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(pagerModalUrl);
+                    toast.success('تم نسخ رابط البيجر');
+                  }}
+                  className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-xs font-bold text-[#625E58]"
+                >
+                  <Copy size={15} weight="bold" />
+                  <span>نسخ الرابط</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ==================== QR CODE & AD DEEP-LINKS MODAL ==================== */}
       {qrModalOpen && (

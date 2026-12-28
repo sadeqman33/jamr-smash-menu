@@ -69,6 +69,9 @@ export function buildWhatsappOrderText(order, storeInfo) {
   if (order.discountAmount > 0) {
     lines.push(`خصم (${order.promoCode || 'كود'}): -${formatIQD(order.discountAmount)}`);
   }
+  if (order.loyaltyDiscountAmount > 0) {
+    lines.push(`🎁 خصم مكافأة الولاء: -${formatIQD(order.loyaltyDiscountAmount)}`);
+  }
   if (order.loyaltyFreeDelivery) {
     lines.push('🎁 مكافأة الولاء: توصيل مجاني');
   }
@@ -179,11 +182,37 @@ export function estimateDeliveryClient({
   return { deliveryFee: Number(settings?.deliveryFee || 0), distanceKm, branch };
 }
 
-export function playOrderChime(loud = false) {
+let sharedAudioCtx = null;
+
+function getSharedAudioContext() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+export async function unlockAudioContext() {
+  const ctx = getSharedAudioContext();
+  if (!ctx) return false;
+  try {
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    return ctx.state === 'running';
+  } catch {
+    return false;
+  }
+}
+
+export function playOrderChime(loud = false) {
+  try {
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     const notes = loud ? [659.25, 880, 1046.5, 1318.5] : [523.25, 659.25, 1046.5];
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
@@ -200,6 +229,39 @@ export function playOrderChime(loud = false) {
     });
   } catch {
     // ignore autoplay restriction
+  }
+}
+
+export function playPagerAlert() {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([350, 140, 350, 140, 500]);
+    }
+  } catch {
+    // ignore unsupported vibration
+  }
+  try {
+    const ctx = getSharedAudioContext();
+    if (!ctx) return false;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const notes = [880, 1174.66, 880, 1174.66, 1396.91];
+    notes.forEach((freq, idx) => {
+      const start = ctx.currentTime + idx * 0.14;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(0.28, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.12);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.13);
+    });
+    return ctx.state === 'running';
+  } catch {
+    return false;
   }
 }
 

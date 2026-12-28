@@ -25,9 +25,11 @@ import {
   Tag,
   Gift,
   Sparkle,
+  BellRinging,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { BottomSheet, Button, Tabs, TabsList, TabsTrigger } from './ui/primitives';
+import { LoyaltyStampCard } from './LoyaltyStampCard';
 import { cn } from '../lib/cn';
 import {
   apiRequest,
@@ -379,11 +381,28 @@ export function CustomerStorefront({
     return Math.min(subtotal, cap > 0 ? Math.min(raw, cap) : raw);
   }, [appliedPromo, subtotal, features.promoCodes]);
 
+  const loyaltyRewardType = loyaltyStatus?.rewardType || settings?.loyaltyRewardType || 'free_delivery';
+  const loyaltyRewardUnlocked = Boolean(features.loyalty && loyaltyStatus?.isRewardOrder);
   const loyaltyFreeDelivery = Boolean(
-    features.loyalty && loyaltyStatus?.isRewardOrder && effectiveFulfillment === 'delivery'
+    loyaltyRewardUnlocked && loyaltyRewardType === 'free_delivery' && effectiveFulfillment === 'delivery'
   );
+  const loyaltyFixedDiscount = useMemo(() => {
+    if (!loyaltyRewardUnlocked || loyaltyRewardType !== 'fixed_discount') return 0;
+    const afterPromo = Math.max(0, subtotal - effectiveDiscount);
+    return Math.min(afterPromo, Number(loyaltyStatus?.rewardDiscountAmount || settings?.loyaltyDiscountAmount || 3000));
+  }, [loyaltyRewardUnlocked, loyaltyRewardType, subtotal, effectiveDiscount, loyaltyStatus, settings]);
+  const loyaltyFreeItem = useMemo(() => {
+    if (!loyaltyRewardUnlocked || loyaltyRewardType !== 'free_item') return null;
+    if (loyaltyStatus?.rewardFreeItem) return loyaltyStatus.rewardFreeItem;
+    return (
+      menu.find((m) => m.id === settings?.loyaltyFreeItemId && m.available) ||
+      menu.find((m) => m.categoryId === 'drinks' && m.available) ||
+      null
+    );
+  }, [loyaltyRewardUnlocked, loyaltyRewardType, loyaltyStatus, menu, settings]);
+
   const promoFreeDelivery = Boolean(appliedPromo?.freeDelivery);
-  const subtotalAfterDiscount = Math.max(0, subtotal - effectiveDiscount);
+  const subtotalAfterDiscount = Math.max(0, subtotal - effectiveDiscount - loyaltyFixedDiscount);
 
   const deliveryEstimate = useMemo(
     () =>
@@ -2678,29 +2697,16 @@ export function CustomerStorefront({
               </div>
             </div>
 
-            {/* Phone Loyalty Progress Callout */}
+            {/* Visual Zero-Password Loyalty Stamp Card */}
             {features.loyalty && (
-              <div
-                className={cn(
-                  'flex items-center gap-2 rounded-xl px-3 py-2 text-[11.5px] font-bold',
-                  loyaltyStatus?.isRewardOrder
-                    ? 'bg-[#EEFBF3] text-[#15803D]'
-                    : isTwoGuys
-                    ? 'bg-[#22503F] text-[#F6EFE4]/90'
-                    : isJoe
-                    ? 'bg-[#FFE6D2]/70 text-[#1A0E0C]'
-                    : 'bg-[#FEF7EC] text-[#B45309]'
-                )}
-              >
-                <Gift size={15} weight="fill" className="shrink-0 text-[var(--brand-accent)]" />
-                <span>
-                  {loyaltyStatus?.isRewardOrder
-                    ? `مبروك! هذا طلبك رقم ${loyaltyStatus.currentOrderNumber} — التوصيل مجاني اليوم`
-                    : loyaltyStatus?.validPhone
-                    ? `برنامج الولاء: هذا طلبك رقم ${loyaltyStatus.currentOrderNumber} (باقي ${loyaltyStatus.ordersUntilReward} طلب للتوصيل المجاني)`
-                    : `كل ${settings.loyaltyEveryNthOrder || 5} طلبات توصيلك مجاني — يُحسب تلقائياً برقم هاتفك`}
-                </span>
-              </div>
+              <LoyaltyStampCard
+                loyaltyStatus={loyaltyStatus}
+                settings={settings}
+                storeInfo={storeInfo}
+                menu={menu}
+                tone={sheetTone}
+                compact
+              />
             )}
           </div>
 
@@ -2941,6 +2947,18 @@ export function CustomerStorefront({
                 <span className="tabular">-{formatIQD(effectiveDiscount)}</span>
               </div>
             )}
+            {loyaltyFixedDiscount > 0 && (
+              <div className="flex justify-between font-bold text-[#15803D]">
+                <span>🎁 خصم بطاقة الولاء</span>
+                <span className="tabular">-{formatIQD(loyaltyFixedDiscount)}</span>
+              </div>
+            )}
+            {loyaltyFreeItem && (
+              <div className="flex justify-between font-bold text-[#15803D]">
+                <span>🎁 هدية الولاء: 1× {loyaltyFreeItem.nameAr}</span>
+                <span>مجاناً</span>
+              </div>
+            )}
             <div
               className={cn(
                 'flex justify-between',
@@ -3106,6 +3124,12 @@ export function CustomerStorefront({
                   <span className="tabular">-{formatIQD(trackedOrder.discountAmount)}</span>
                 </div>
               )}
+              {trackedOrder.loyaltyDiscountAmount > 0 && (
+                <div className="flex justify-between py-2 text-xs font-semibold text-[#15803D]">
+                  <span>🎁 خصم بطاقة الولاء</span>
+                  <span className="tabular">-{formatIQD(trackedOrder.loyaltyDiscountAmount)}</span>
+                </div>
+              )}
               <div className="flex justify-between py-3 text-sm font-extrabold">
                 <span className={isTwoGuys ? 'text-[#F6EFE4]/70' : 'text-[#625E58]'}>
                   {PAYMENT_LABELS[trackedOrder.paymentMethod]}
@@ -3115,6 +3139,18 @@ export function CustomerStorefront({
                 </span>
               </div>
             </div>
+
+            {trackedOrder.fulfillmentType === 'pickup' &&
+              features.qrPager &&
+              !['completed', 'cancelled'].includes(trackedOrder.status) && (
+                <a
+                  href={`/s/${tenantSlug}/pager/${trackedOrder.code}`}
+                  className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#141413] text-xs font-extrabold text-white"
+                >
+                  <BellRinging size={17} weight="fill" className="text-[#F5A623]" />
+                  <span>فتح شاشة البيجر والتنبيه الصوتي الحي 🔔</span>
+                </a>
+              )}
 
             <div className="grid grid-cols-2 gap-2.5">
               <a

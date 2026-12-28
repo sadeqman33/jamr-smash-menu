@@ -4,19 +4,24 @@ import {
   HEX_COLOR_RE,
   SLUG_RE,
   VALID_BILLING_CYCLES,
+  VALID_LOYALTY_REWARDS,
   VALID_PLANS,
   VALID_STATUSES,
   VALID_THEMES,
+  VALID_WHATSAPP_MODES,
   buildCustomersCsv,
   buildSessionCookie,
   calculateDeliveryFee,
   computeLoyaltyStatus,
   computeStats,
   evaluatePromoCode,
+  findNearbyCustomers,
   findNearestNeighborhood,
   fireMetaCapiPurchase,
   getTenantFeatures,
   hashSecret,
+  haversineKm,
+  isSafeExternalWebhookUrl,
   isSafeImageRef,
   isSecureRequest,
   isSuperAuthenticated,
@@ -26,6 +31,7 @@ import {
   resolveShortMapLink,
   sanitizeBootstrapPayload,
   sanitizePublicOrder,
+  sendWhatsappNotification,
   signSessionToken,
 } from './core.mjs';
 
@@ -420,7 +426,7 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       }
       const phone = url.searchParams.get('phone') || '';
       const orders = await adapter.listOrders(slug);
-      const status = computeLoyaltyStatus(phone, orders, tenantData.settings.loyaltyEveryNthOrder || 5);
+      const status = computeLoyaltyStatus(phone, orders, tenantData.settings, tenantData.menu);
       return sendJson(req, res, 200, { enabled: true, ...status });
     }
 
@@ -432,7 +438,99 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       if (!order) return sendJson(req, res, 404, { error: 'الطلب غير موجود' });
       const isAuthed = isTenantAdminAuthenticated(req, slug);
       return sendJson(req, res, 200, {
-        order: isAuthed ? order : sanitizePublicOrder(order),
+        order: isAuthed
+          ? order
+          : sanitizePublicOrder(order, tenantData.branches, tenantData.storeInfo),
+      });
+    }
+
+    // Public Pager Phone Capture (link phone to walk-in QR pager for WhatsApp alert & Loyalty stamp)
+    const pagerPhoneMatch = subPath.match(/^\/orders\/([A-Za-z0-9-]+)\/pager-phone$/);
+    if (req.method === 'POST' && pagerPhoneMatch) {
+      const code = pagerPhoneMatch[1].toUpperCase();
+      const order = await adapter.getOrderByCode(slug, code);
+      if (!order) return sendJson(req, res, 404, { error: 'تذكرة البيجر غير موجودة' });
+      if (['completed', 'cancelled'].includes(order.status)) {
+        return sendJson(req, res, 400, { error: 'تم إغلاق هذا الطلب مسبقاً' });
+      }
+      const body = await parseBody(req);
+      const normalized = normalizeIraqiPhone(body.phone);
+      if (normalized.length < 10) {
+        return sendJson(req, res, 400, { error: 'يرجى إدخال رقم موبايل عراقي صحيح (07...)' });
+      }
+      const existingPhone = normalizeIraqiPhone(order.customerPhone);
+      const isAuthed = isTenantAdminAuthenticated(req, slug);
+      if (existingPhone && existingPhone !== normalized && !isAuthed) {
+        return sendJson(req, res, 403, { error: 'هذا الطلب مرتبط برقم موبايل آخر مسبقاً' });
+      }
+      const cleanName = String(body.customerName || '').trim().slice(0, 60);
+      const patch = { customerPhone: normalized };
+      if (cleanName && (!order.customerName || order.customerName.startsWith('زبون الصالة'))) {
+        patch.customerName = cleanName;
+      }
+      const updated = await adapter.updateOrder(slug, code, patch);
+      const allOrders = await adapter.listOrders(slug);
+      onBroadcast(slug, 'order:updated', { order: updated, stats: computeStats(allOrders) });
+      const loyalty = features.loyalty
+        ? { enabled: true, ...computeLoyaltyStatus(normalized, allOrders, tenantData.settings, tenantData.menu) }
+        : { enabled: false };
+      return sendJson(req, res, 200, {
+        ok: true,
+        order: sanitizePublicOrder(updated, tenantData.branches, tenantData.storeInfo),
+        loyalty,
+      });
+    }
+
+    // Public Curbside / Car Arrival Radar (<= 300m or manual arrival tap)
+    const approachingMatch = subPath.match(/^\/orders\/([A-Za-z0-9-]+)\/approaching$/);
+    if (req.method === 'POST' && approachingMatch) {
+      const code = approachingMatch[1].toUpperCase();
+      const order = await adapter.getOrderByCode(slug, code);
+      if (!order) return sendJson(req, res, 404, { error: 'الطلب غير موجود' });
+      if (order.fulfillmentType !== 'pickup') {
+        return sendJson(req, res, 400, { error: 'رادار الوصول متاح لطلبات الاستلام والبيجر فقط' });
+      }
+      if (['completed', 'cancelled'].includes(order.status)) {
+        return sendJson(req, res, 400, { error: 'الطلب مكتمل أو ملغي' });
+      }
+      const body = await parseBody(req);
+      const matchedBranch = (tenantData.branches || []).find((b) => b.id === order.branchId);
+      const branchCoords =
+        matchedBranch?.coordinates ||
+        tenantData.branches?.[0]?.coordinates ||
+        tenantData.storeInfo.coordinates || { lat: 33.3152, lng: 44.3468 };
+
+      let distanceMeters = Number.isFinite(Number(body.distanceMeters))
+        ? Math.max(0, Math.round(Number(body.distanceMeters)))
+        : null;
+      if (Number.isFinite(Number(body.lat)) && Number.isFinite(Number(body.lng))) {
+        const km = haversineKm({ lat: Number(body.lat), lng: Number(body.lng) }, branchCoords);
+        if (km !== null) distanceMeters = Math.round(km * 1000);
+      }
+
+      if (!body.manualArrival && distanceMeters !== null && distanceMeters > 500) {
+        return sendJson(req, res, 200, {
+          ok: true,
+          approaching: false,
+          distanceMeters,
+        });
+      }
+
+      const patch = {
+        customerApproaching: true,
+        approachingAt: new Date().toISOString(),
+        approachingDistanceMeters: distanceMeters ?? 0,
+      };
+      if (typeof body.carDetails === 'string' && body.carDetails.trim()) {
+        patch.carDetails = body.carDetails.trim().slice(0, 80);
+      }
+      const updated = await adapter.updateOrder(slug, code, patch);
+      const allOrders = await adapter.listOrders(slug);
+      onBroadcast(slug, 'order:updated', { order: updated, stats: computeStats(allOrders) });
+      return sendJson(req, res, 200, {
+        ok: true,
+        approaching: true,
+        order: sanitizePublicOrder(updated, tenantData.branches, tenantData.storeInfo),
       });
     }
 
@@ -453,7 +551,10 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       if (requestId) {
         const dup = await adapter.getOrderByRequestId(slug, requestId);
         if (dup) {
-          return sendJson(req, res, 200, { order: sanitizePublicOrder(dup), deduplicated: true });
+          return sendJson(req, res, 200, {
+            order: sanitizePublicOrder(dup, tenantData.branches, tenantData.storeInfo),
+            deduplicated: true,
+          });
         }
       }
 
@@ -552,16 +653,47 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         }
       }
 
-      // Phone Loyalty Check
+      // Phone Loyalty Check (3 Reward Types — Verified Server-Side on Completed Orders Only)
       let loyaltyFreeDelivery = false;
-      if (features.loyalty && fulfillmentType === 'delivery') {
+      let loyaltyDiscountAmount = 0;
+      let loyaltyRewardApplied = false;
+      let loyaltyRewardType = null;
+      if (features.loyalty) {
         const existingOrders = await adapter.listOrders(slug);
         const loy = computeLoyaltyStatus(
           customerPhone,
           existingOrders,
-          tenantData.settings.loyaltyEveryNthOrder || 5
+          tenantData.settings,
+          tenantData.menu
         );
-        if (loy.isRewardOrder) loyaltyFreeDelivery = true;
+        if (loy.isRewardOrder) {
+          if (loy.rewardType === 'free_delivery' && fulfillmentType === 'delivery') {
+            loyaltyFreeDelivery = true;
+            loyaltyRewardApplied = true;
+            loyaltyRewardType = 'free_delivery';
+          } else if (loy.rewardType === 'fixed_discount') {
+            const afterPromo = Math.max(0, subtotal - discountAmount);
+            loyaltyDiscountAmount = Math.min(afterPromo, loy.rewardDiscountAmount);
+            if (loyaltyDiscountAmount > 0) {
+              loyaltyRewardApplied = true;
+              loyaltyRewardType = 'fixed_discount';
+            }
+          } else if (loy.rewardType === 'free_item' && loy.rewardFreeItem) {
+            verifiedItems.push({
+              itemId: loy.rewardFreeItem.id,
+              nameAr: `${loy.rewardFreeItem.nameAr} (هدية ولاء 🎁)`,
+              unitPrice: 0,
+              quantity: 1,
+              modifiers: [],
+              addons: [],
+              removals: [],
+              lineTotal: 0,
+              isLoyaltyGift: true,
+            });
+            loyaltyRewardApplied = true;
+            loyaltyRewardType = 'free_item';
+          }
+        }
       }
 
       const gpsLocation =
@@ -575,9 +707,11 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       const availableBranches =
         features.maxBranches > 1 ? tenantData.branches : tenantData.branches.slice(0, 1);
 
+      const subtotalAfterDiscounts = Math.max(0, subtotal - discountAmount - loyaltyDiscountAmount);
+
       const deliveryCalc = calculateDeliveryFee({
         fulfillmentType,
-        subtotal: Math.max(0, subtotal - discountAmount),
+        subtotal: subtotalAfterDiscounts,
         settings: tenantData.settings,
         storeInfo: tenantData.storeInfo,
         branches: availableBranches,
@@ -635,10 +769,16 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         items: verifiedItems,
         subtotal,
         discountAmount,
+        loyaltyDiscountAmount,
+        loyaltyRewardApplied,
+        loyaltyRewardType,
         promoCode: appliedPromoCode,
         loyaltyFreeDelivery,
         deliveryFee: deliveryCalc.deliveryFee,
-        total: Math.max(0, subtotal - discountAmount) + deliveryCalc.deliveryFee,
+        total: subtotalAfterDiscounts + deliveryCalc.deliveryFee,
+        ringCount: 0,
+        lastRungAt: null,
+        customerApproaching: false,
         attribution,
         createdAt: now,
         updatedAt: now,
@@ -691,6 +831,180 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       return;
     }
 
+    // 1-Tap Cashier QR Pager Ticket Creation
+    if (req.method === 'POST' && subPath === '/pagers') {
+      if (!features.qrPager) {
+        return sendJson(req, res, 403, { error: 'البيجر الرقمي بالـ QR متاح ابتداءً من باقة مَعزَب عَزيمة' });
+      }
+      const body = await parseBody(req);
+      const seq = await adapter.incrementOrderSeq(slug);
+      const code = `P-${seq}`;
+      const now = new Date().toISOString();
+      const activeBranches = (tenantData.branches || []).filter((b) => b.active !== false);
+      const chosenBranch =
+        activeBranches.find((b) => b.id === body.branchId) ||
+        activeBranches[0] || {
+          id: 'main',
+          nameAr: tenantData.storeInfo.addressShort || tenantData.storeInfo.nameAr || 'الفرع الرئيسي',
+          whatsappIntl: tenantData.storeInfo.whatsappIntl || '',
+        };
+      const cleanPhone = normalizeIraqiPhone(body.customerPhone);
+      const labelAr = String(body.labelAr || '').trim().slice(0, 80) || 'تذكرة استلام صالة (بيجر QR)';
+      const order = {
+        code,
+        isPager: true,
+        status: 'preparing',
+        fulfillmentType: 'pickup',
+        paymentMethod: 'cash',
+        customerName: String(body.customerName || '').trim().slice(0, 60) || `زبون الصالة #${code}`,
+        customerPhone: cleanPhone.length >= 10 ? cleanPhone : '',
+        deliveryArea: '',
+        deliveryLandmark: '',
+        gpsLocation: null,
+        branchId: chosenBranch.id,
+        branchNameAr: chosenBranch.nameAr,
+        branchWhatsappIntl: chosenBranch.whatsappIntl || tenantData.storeInfo.whatsappIntl || '',
+        distanceKm: null,
+        pickupSlot: 'asap',
+        pickupStyle: body.pickupStyle === 'curbside' ? 'curbside' : 'counter',
+        carDetails: String(body.carDetails || '').trim().slice(0, 80),
+        notes: String(body.notes || '').trim().slice(0, 200),
+        items: [
+          {
+            itemId: 'pager-ticket',
+            nameAr: labelAr,
+            unitPrice: 0,
+            quantity: 1,
+            modifiers: [],
+            addons: [],
+            removals: [],
+            lineTotal: 0,
+          },
+        ],
+        subtotal: 0,
+        discountAmount: 0,
+        loyaltyDiscountAmount: 0,
+        loyaltyRewardApplied: false,
+        loyaltyRewardType: null,
+        promoCode: null,
+        loyaltyFreeDelivery: false,
+        deliveryFee: 0,
+        total: 0,
+        ringCount: 0,
+        lastRungAt: null,
+        customerApproaching: false,
+        attribution: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await adapter.insertOrder(slug, order);
+      const orders = await adapter.listOrders(slug);
+      const stats = computeStats(orders);
+      onBroadcast(slug, 'order:created', { order, stats });
+      return sendJson(req, res, 201, { order, stats });
+    }
+
+    // Re-ring QR Pager (buzz customer's phone + optional WhatsApp alert)
+    const ringMatch = subPath.match(/^\/orders\/([A-Za-z0-9-]+)\/ring$/);
+    if (req.method === 'POST' && ringMatch) {
+      if (!features.qrPager) {
+        return sendJson(req, res, 403, { error: 'البيجر الرقمي بالـ QR متاح في باقة مَعزَب عَزيمة فما فوق' });
+      }
+      const code = ringMatch[1].toUpperCase();
+      const existing = await adapter.getOrderByCode(slug, code);
+      if (!existing) return sendJson(req, res, 404, { error: 'الطلب غير موجود' });
+      const body = await parseBody(req);
+      const patch = {
+        ringCount: Number(existing.ringCount || 0) + 1,
+        lastRungAt: new Date().toISOString(),
+      };
+      if (body.markReady && ['new', 'preparing'].includes(existing.status)) {
+        patch.status = 'ready';
+      }
+      const updated = await adapter.updateOrder(slug, code, patch);
+      const orders = await adapter.listOrders(slug);
+      const stats = computeStats(orders);
+      onBroadcast(slug, 'order:updated', { order: updated, stats });
+
+      let whatsapp = { attempted: false, sent: false, mode: tenantData.settings.whatsappGatewayMode || 'manual' };
+      if (features.whatsappAutomation && updated.customerPhone) {
+        const msg = `🔔 نداء من ${tenantData.storeInfo.nameAr}: طلبك #${updated.code} جاهز للاستلام الآن على الكاونتر!`;
+        whatsapp = await sendWhatsappNotification({
+          settings: tenantData.settings,
+          storeInfo: tenantData.storeInfo,
+          toPhone: updated.customerPhone,
+          message: msg,
+          event: 'pager_ring',
+          slug,
+          orderCode: updated.code,
+          customerName: updated.customerName,
+        });
+      }
+      return sendJson(req, res, 200, { ok: true, order: updated, stats, whatsapp });
+    }
+
+    // Nearby Neighbors Radar (<= X km, inactive >= Y days)
+    if (req.method === 'GET' && subPath === '/customers/nearby') {
+      if (!features.proximityMarketing) {
+        return sendJson(req, res, 403, { error: 'رادار الزبائن القريبين متاح في باقة دِيوان المَعزَب' });
+      }
+      const maxKm = Number(url.searchParams.get('maxKm') || 2);
+      const inactiveDays = Number(url.searchParams.get('inactiveDays') ?? 7);
+      const branchId = String(url.searchParams.get('branchId') || 'all');
+      const promoCode = String(url.searchParams.get('promoCode') || '');
+      const proto = req.headers?.['x-forwarded-proto'] || 'https';
+      const host = req.headers?.host || 'jamr-smash.vercel.app';
+      const publicMenuUrl = `${proto}://${host}/s/${slug}`;
+      const orders = await adapter.listOrders(slug);
+      const result = findNearbyCustomers({
+        orders,
+        branches: tenantData.branches,
+        storeInfo: tenantData.storeInfo,
+        maxKm,
+        inactiveDays,
+        branchId,
+        promoCode,
+        publicMenuUrl,
+      });
+      return sendJson(req, res, 200, result);
+    }
+
+    // Automated WhatsApp Campaign / Test Sender (Diwan / Signature)
+    if (req.method === 'POST' && subPath === '/whatsapp/send') {
+      if (!features.whatsappAutomation) {
+        return sendJson(req, res, 403, { error: 'الربط الآلي للواتساب متاح في باقة دِيوان المَعزَب' });
+      }
+      const body = await parseBody(req);
+      const recipients = Array.isArray(body.recipients) ? body.recipients.slice(0, 25) : [];
+      if (!recipients.length) {
+        return sendJson(req, res, 400, { error: 'لا يوجد مستلمون لإرسال الرسالة' });
+      }
+      if ((tenantData.settings.whatsappGatewayMode || 'manual') === 'manual') {
+        return sendJson(req, res, 400, { error: 'فعّل بوابة الواتساب الآلية أولاً أو استخدم الإرسال السريع اليدوي' });
+      }
+      let sentCount = 0;
+      let attemptedCount = 0;
+      for (const rec of recipients) {
+        const r = await sendWhatsappNotification({
+          settings: tenantData.settings,
+          storeInfo: tenantData.storeInfo,
+          toPhone: rec.phone,
+          message: String(rec.message || '').trim(),
+          event: 'proximity_campaign',
+          slug,
+          customerName: String(rec.customerName || ''),
+        });
+        if (r.attempted) attemptedCount += 1;
+        if (r.sent) sentCount += 1;
+      }
+      return sendJson(req, res, 200, {
+        ok: true,
+        sentCount,
+        attemptedCount,
+        mode: tenantData.settings.whatsappGatewayMode,
+      });
+    }
+
     // Update Order Status
     const statusMatch = subPath.match(/^\/orders\/([A-Za-z0-9-]+)\/status$/);
     if (req.method === 'PATCH' && statusMatch) {
@@ -699,11 +1013,63 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       if (!VALID_STATUSES.includes(body.status)) {
         return sendJson(req, res, 400, { error: 'حالة غير صالحة' });
       }
-      const updated = await adapter.updateOrderStatus(slug, code, body.status);
-      if (!updated) return sendJson(req, res, 404, { error: 'الطلب غير موجود' });
+      const existing = await adapter.getOrderByCode(slug, code);
+      if (!existing) return sendJson(req, res, 404, { error: 'الطلب غير موجود' });
+
+      const patch = { status: body.status };
+      if (body.status === 'ready') {
+        patch.ringCount = Number(existing.ringCount || 0) + 1;
+        patch.lastRungAt = new Date().toISOString();
+      }
+      const updated = await adapter.updateOrder(slug, code, patch);
       const orders = await adapter.listOrders(slug);
       const stats = computeStats(orders);
       onBroadcast(slug, 'order:updated', { order: updated, stats });
+
+      // Non-blocking Automated WhatsApp Triggers (Ready Pager / Completed Stamp)
+      if (features.whatsappAutomation && updated.customerPhone) {
+        if (body.status === 'ready' && tenantData.settings.whatsappAutoNotifyReady !== false) {
+          const readyMsg =
+            updated.fulfillmentType === 'pickup'
+              ? `🔔 مرحباً ${updated.customerName}، طلبك #${updated.code} من ${tenantData.storeInfo.nameAr} جاهز للاستلام الآن على الكاونتر!`
+              : `🛵 مرحباً ${updated.customerName}، طلبك #${updated.code} من ${tenantData.storeInfo.nameAr} طلع للتوصيل وبالطريق إليك!`;
+          sendWhatsappNotification({
+            settings: tenantData.settings,
+            storeInfo: tenantData.storeInfo,
+            toPhone: updated.customerPhone,
+            message: readyMsg,
+            event: 'order_ready',
+            slug,
+            orderCode: updated.code,
+            customerName: updated.customerName,
+          }).catch(() => {});
+        } else if (
+          body.status === 'completed' &&
+          features.loyalty &&
+          tenantData.settings.whatsappAutoNotifyStamp !== false
+        ) {
+          const loy = computeLoyaltyStatus(
+            updated.customerPhone,
+            orders,
+            tenantData.settings,
+            tenantData.menu
+          );
+          const stampMsg = loy.isRewardOrder
+            ? `🎉 شكراً لطلبك من ${tenantData.storeInfo.nameAr}! اكتملت أختامك (${loy.stampsEarned}/${loy.stampsTarget}) وطلبك القادم هديتك (${loy.rewardLabelAr}) مفعّلة تلقائياً برقمك!`
+            : `🎁 شكراً لطلبك من ${tenantData.storeInfo.nameAr}! حصلت على ختم ولاء جديد (${loy.stampsEarned} من ${loy.stampsTarget}) — باقي ${loy.ordersUntilReward} طلب لهديتك (${loy.rewardLabelAr}).`;
+          sendWhatsappNotification({
+            settings: tenantData.settings,
+            storeInfo: tenantData.storeInfo,
+            toPhone: updated.customerPhone,
+            message: stampMsg,
+            event: 'loyalty_stamp_earned',
+            slug,
+            orderCode: updated.code,
+            customerName: updated.customerName,
+          }).catch(() => {});
+        }
+      }
+
       return sendJson(req, res, 200, { order: updated, stats });
     }
 
@@ -878,9 +1244,51 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       if (features.capi && typeof body.capiToken === 'string' && body.capiToken.trim()) {
         tenantData.settings.capiToken = body.capiToken.trim();
       }
-      if (features.loyalty && body.loyaltyEveryNthOrder !== undefined) {
-        const n = Math.max(2, Math.min(20, Math.round(Number(body.loyaltyEveryNthOrder) || 5)));
-        tenantData.settings.loyaltyEveryNthOrder = n;
+      if (features.loyalty) {
+        if (body.loyaltyEveryNthOrder !== undefined) {
+          const n = Math.max(2, Math.min(20, Math.round(Number(body.loyaltyEveryNthOrder) || 5)));
+          tenantData.settings.loyaltyEveryNthOrder = n;
+        }
+        if (VALID_LOYALTY_REWARDS.includes(body.loyaltyRewardType)) {
+          tenantData.settings.loyaltyRewardType = body.loyaltyRewardType;
+        }
+        if (body.loyaltyDiscountAmount !== undefined) {
+          tenantData.settings.loyaltyDiscountAmount = Math.max(
+            500,
+            Math.min(50000, Math.round(Number(body.loyaltyDiscountAmount) || 3000))
+          );
+        }
+        if (typeof body.loyaltyFreeItemId === 'string' && body.loyaltyFreeItemId.trim()) {
+          tenantData.settings.loyaltyFreeItemId = body.loyaltyFreeItemId.trim();
+        }
+      }
+      if (features.whatsappAutomation) {
+        if (VALID_WHATSAPP_MODES.includes(body.whatsappGatewayMode)) {
+          tenantData.settings.whatsappGatewayMode = body.whatsappGatewayMode;
+        }
+        if (typeof body.whatsappWebhookUrl === 'string') {
+          const trimmedUrl = body.whatsappWebhookUrl.trim();
+          if (trimmedUrl && !isSafeExternalWebhookUrl(trimmedUrl)) {
+            return sendJson(req, res, 400, {
+              error: 'رابط Webhook غير صالح — يجب أن يبدأ بـ https:// ويكون نطاقاً خارجياً آمناً',
+            });
+          }
+          tenantData.settings.whatsappWebhookUrl = trimmedUrl;
+        }
+        if (typeof body.whatsappInstanceId === 'string') {
+          tenantData.settings.whatsappInstanceId = body.whatsappInstanceId.trim().slice(0, 120);
+        }
+        if (body.clearWhatsappToken === true) {
+          tenantData.settings.whatsappApiToken = '';
+        } else if (typeof body.whatsappApiToken === 'string' && body.whatsappApiToken.trim()) {
+          tenantData.settings.whatsappApiToken = body.whatsappApiToken.trim().slice(0, 400);
+        }
+        if (typeof body.whatsappAutoNotifyReady === 'boolean') {
+          tenantData.settings.whatsappAutoNotifyReady = body.whatsappAutoNotifyReady;
+        }
+        if (typeof body.whatsappAutoNotifyStamp === 'boolean') {
+          tenantData.settings.whatsappAutoNotifyStamp = body.whatsappAutoNotifyStamp;
+        }
       }
       if (features.promoCodes && Array.isArray(body.promoCodes)) {
         tenantData.promoCodes = body.promoCodes
@@ -919,8 +1327,13 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       }
 
       await adapter.saveTenantData(slug, tenantData);
-      const safeSettings = { ...tenantData.settings, hasCapiToken: Boolean(tenantData.settings.capiToken || process.env.META_CAPI_TOKEN) };
+      const safeSettings = {
+        ...tenantData.settings,
+        hasCapiToken: Boolean(tenantData.settings.capiToken || process.env.META_CAPI_TOKEN),
+        hasWhatsappToken: Boolean(tenantData.settings.whatsappApiToken),
+      };
       delete safeSettings.capiToken;
+      delete safeSettings.whatsappApiToken;
       onBroadcast(slug, 'settings:updated', { settings: safeSettings });
       return sendJson(req, res, 200, {
         settings: safeSettings,
