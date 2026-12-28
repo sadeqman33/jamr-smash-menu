@@ -55,7 +55,7 @@ export function LoyaltyStampCard({
       ? 'border-[#25B864]/45 bg-[#15803D]/20 text-[#ECFDF5]'
       : 'border-[#86EFAC] bg-[#EEFBF3] text-[#14532D]'
     : isForest
-    ? 'border-[#F6EFE4]/15 bg-[#22503F] text-[#F6EFE4]'
+    ? 'border-[var(--stage-text,#F6EFE4)]/18 bg-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)]'
     : isDark
     ? 'border-white/12 bg-white/8 text-white'
     : isCream

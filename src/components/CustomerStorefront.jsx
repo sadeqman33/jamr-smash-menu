@@ -48,8 +48,11 @@ import {
   trackPurchase,
   trackViewContent,
 } from '../lib/tracking';
+import { buildStageCssVars, resolveStagePalette, STAGE_PALETTE_OPTIONS } from '../lib/stagePalette';
+import { locateFastGps } from '../lib/gps';
 
-const BaghdadLocationPicker = lazy(() => import('./BaghdadLocationPicker'));
+const loadBaghdadLocationPicker = () => import('./BaghdadLocationPicker');
+const BaghdadLocationPicker = lazy(loadBaghdadLocationPicker);
 
 const PICKUP_SLOTS = [
   { id: 'asap', label: 'أقرب وقت' },
@@ -109,6 +112,7 @@ export function CustomerStorefront({
   onClearTrackedOrder,
   onGoLanding,
   previewTheme = '',
+  previewStagePalette = '',
   initialCheckoutOpen = false,
   initialOfferId = '',
   initialPromoCode = '',
@@ -127,12 +131,23 @@ export function CustomerStorefront({
   const isTwoGuys = chosenTheme === 'twoguys' || isStage;
   const sheetTone = isTwoGuys ? 'forest' : isJoe ? 'cream' : 'light';
 
+  const activeStagePaletteId = previewStagePalette || settings?.stagePalette || 'red';
+  const stagePalette = useMemo(
+    () => resolveStagePalette(activeStagePaletteId, storeInfo?.accentColor),
+    [activeStagePaletteId, storeInfo?.accentColor]
+  );
+  const stageStyleVars = useMemo(
+    () => (isStage ? buildStageCssVars(stagePalette) : undefined),
+    [isStage, stagePalette]
+  );
+
   const customBrandHex =
     storeInfo?.accentColor && storeInfo.accentColor.toUpperCase() !== '#C8281D'
       ? storeInfo.accentColor
       : null;
-  const themeAccent =
-    customBrandHex || (isJoe ? '#FF562A' : isTwoGuys ? '#E6624D' : '#C8281D');
+  const themeAccent = isStage
+    ? stagePalette.accent
+    : customBrandHex || (isJoe ? '#FF562A' : isTwoGuys ? '#E6624D' : '#C8281D');
 
   const savedProfile = useMemo(loadCustomerProfile, []);
 
@@ -201,6 +216,22 @@ export function CustomerStorefront({
   const deepLinkHandledRef = useRef(false);
   const [stageSpotlightIdx, setStageSpotlightIdx] = useState(0);
   const stageTouchStartXRef = useRef(null);
+  const simpleGpsCancelRef = useRef(null);
+
+  // Preload BaghdadLocationPicker chunk immediately when user starts shopping or after brief idle
+  useEffect(() => {
+    if (!features.mapPicker) return;
+    if (cart.length > 0) {
+      loadBaghdadLocationPicker().catch(() => {});
+      return;
+    }
+    const t = setTimeout(() => {
+      loadBaghdadLocationPicker().catch(() => {});
+    }, 800);
+    return () => clearTimeout(t);
+  }, [features.mapPicker, cart.length]);
+
+  useEffect(() => () => simpleGpsCancelRef.current?.(), []);
 
   // Persist customer checkout fields smoothly
   useEffect(() => {
@@ -595,27 +626,23 @@ export function CustomerStorefront({
   }
 
   function handleSimpleGps() {
+    simpleGpsCancelRef.current?.();
     setGpsError('');
-    setGpsStatus('جاري تحديد الموقع...');
-    if (!navigator.geolocation) {
-      setGpsStatus('');
-      setGpsError('المتصفح لا يدعم GPS — اختر منطقتك واكتب أقرب نقطة دالة');
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setGpsLocation({
-          lat: Number(pos.coords.latitude.toFixed(6)),
-          lng: Number(pos.coords.longitude.toFixed(6)),
-        });
-        setGpsStatus('تم إرفاق موقعك GPS');
+    setGpsStatus('جاري التحديد السريع ⚡...');
+    simpleGpsCancelRef.current = locateFastGps({
+      onFix: (fix) => {
+        setGpsLocation({ lat: fix.lat, lng: fix.lng });
+        setGpsStatus(
+          fix.isRefined
+            ? `تم تثبيت موقعك بدقة (±${fix.accuracy}م) ✓`
+            : `تم تحديد موقعك فوراً (±${fix.accuracy}م)`
+        );
       },
-      () => {
+      onError: (msg) => {
         setGpsStatus('');
-        setGpsError('تعذّر الوصول للـ GPS — تأكد من تفعيل الموقع أو اكتب أقرب نقطة دالة');
+        setGpsError(msg);
       },
-      { enableHighAccuracy: true, timeout: 6500 }
-    );
+    });
   }
 
   async function handleApplyPromo(e, overrideCode = null) {
@@ -743,19 +770,19 @@ export function CustomerStorefront({
 
   // Shared CSS token helpers
   const inputCls = isTwoGuys
-    ? 'h-11 w-full rounded-[14px] border border-[#F6EFE4]/15 bg-[#22503F] px-3 text-sm text-[#F6EFE4] placeholder:text-[#F6EFE4]/40 outline-none focus:border-[#F6EFE4]/60'
+    ? 'h-11 w-full rounded-[14px] border border-[var(--stage-text,#F6EFE4)]/18 bg-[var(--stage-card,#22503F)] px-3 text-sm text-[var(--stage-text,#F6EFE4)] placeholder:text-[var(--stage-text,#F6EFE4)]/45 outline-none focus:border-[var(--stage-text,#F6EFE4)]/65'
     : isJoe
     ? 'h-11 w-full rounded-xl border border-[#EAE3DE] bg-white px-3 text-sm text-[#1A0E0C] placeholder:text-[#6E605B]/60 outline-none focus:border-[var(--brand-accent)]'
     : 'h-11 w-full rounded-xl border border-[#E7E4DE] bg-white px-3 text-sm text-[#141413] outline-none focus:border-[#141413]';
 
   const labelCls = isTwoGuys
-    ? 'mb-1 block text-xs font-semibold text-[#F6EFE4]/70'
+    ? 'mb-1 block text-xs font-semibold text-[var(--stage-text,#F6EFE4)]/75'
     : isJoe
     ? 'mb-1 block text-xs font-semibold text-[#6E605B]'
     : 'mb-1 block text-xs font-semibold text-[#625E58]';
 
   const panelCls = isTwoGuys
-    ? 'rounded-[22px] border border-[#F6EFE4]/12 bg-[#10291F]'
+    ? 'rounded-[22px] border border-[var(--stage-text,#F6EFE4)]/14 bg-[var(--stage-deep,#10291F)]'
     : isJoe
     ? 'rounded-2xl border border-[#EAE3DE] bg-[#FAF0E8]/60'
     : 'rounded-2xl border border-[#ECEAE4] bg-[#FAF9F7]';
@@ -765,8 +792,8 @@ export function CustomerStorefront({
       'h-9 rounded-xl border text-xs font-semibold transition-colors',
       isTwoGuys
         ? active
-          ? 'border-[#F6EFE4] bg-[#F6EFE4] text-[#193F32]'
-          : 'border-[#F6EFE4]/15 bg-[#22503F] text-[#F6EFE4]/80'
+          ? 'border-[var(--stage-text,#F6EFE4)] bg-[var(--stage-text,#F6EFE4)] text-[var(--stage-bg,#193F32)]'
+          : 'border-[var(--stage-text,#F6EFE4)]/18 bg-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)]/85'
         : isJoe
         ? active
           ? 'border-[var(--brand-accent)] bg-[var(--brand-accent)] text-white'
@@ -787,7 +814,7 @@ export function CustomerStorefront({
           className={cn(
             'inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[11px] font-semibold transition-opacity hover:opacity-85',
             isTwoGuys
-              ? 'border-[#F6EFE4]/15 bg-[#10291F] text-[#F6EFE4]/80'
+              ? 'border-[var(--stage-text,#F6EFE4)]/18 bg-[var(--stage-deep,#10291F)] text-[var(--stage-text,#F6EFE4)]/85'
               : isJoe
               ? 'border-[#EAE3DE] bg-white text-[#6E605B]'
               : 'border-[#E7E4DE] bg-white text-[#625E58]'
@@ -806,39 +833,70 @@ export function CustomerStorefront({
   const renderPreviewBar = () => {
     if (!previewTheme) return null;
     return (
-      <div className="sticky top-0 z-[45] flex items-center justify-between gap-2 bg-[#141413] px-3 py-2 text-xs text-white">
-        <button
-          type="button"
-          onClick={onGoLanding}
-          className="inline-flex items-center gap-1 font-bold text-white hover:opacity-85"
-        >
-          <ArrowRight size={14} weight="bold" />
-          <span>رجوع لمنصة {platform?.nameAr || 'مَعزَب'}</span>
-        </button>
-        <div className="flex items-center gap-1">
-          {[
-            { id: 'stage', label: 'مجسّم 3D' },
-            { id: 'clean', label: 'نظيف' },
-            { id: 'joeburger', label: 'جو برجر' },
-            { id: 'twoguys', label: '2Guys' },
-          ].map((th) => (
-            <button
-              key={th.id}
-              type="button"
-              onClick={() => {
-                const u = new URL(window.location.href);
-                u.searchParams.set('previewTheme', th.id);
-                window.location.href = u.toString();
-              }}
-              className={cn(
-                'rounded-full px-2.5 py-0.5 text-[11px] font-bold transition-colors',
-                chosenTheme === th.id ? 'bg-[#C8281D] text-white' : 'bg-white/15 text-white/80'
-              )}
-            >
-              {th.label}
-            </button>
-          ))}
+      <div className="sticky top-0 z-[45] bg-[#141413] px-3 py-2 text-xs text-white">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onGoLanding}
+            className="inline-flex items-center gap-1 font-bold text-white hover:opacity-85"
+          >
+            <ArrowRight size={14} weight="bold" />
+            <span>رجوع لمنصة {platform?.nameAr || 'مَعزَب'}</span>
+          </button>
+          <div className="flex items-center gap-1">
+            {[
+              { id: 'stage', label: 'مجسّم 3D' },
+              { id: 'clean', label: 'نظيف' },
+              { id: 'joeburger', label: 'جو برجر' },
+              { id: 'twoguys', label: '2Guys' },
+            ].map((th) => (
+              <button
+                key={th.id}
+                type="button"
+                onClick={() => {
+                  const u = new URL(window.location.href);
+                  u.searchParams.set('previewTheme', th.id);
+                  window.location.href = u.toString();
+                }}
+                className={cn(
+                  'rounded-full px-2.5 py-0.5 text-[11px] font-bold transition-colors',
+                  chosenTheme === th.id ? 'bg-[#C8281D] text-white' : 'bg-white/15 text-white/80'
+                )}
+              >
+                {th.label}
+              </button>
+            ))}
+          </div>
         </div>
+        {isStage && (
+          <div className="mt-1.5 flex items-center justify-center gap-1.5 border-t border-white/10 pt-1.5">
+            <span className="text-[10.5px] text-white/65">لون المسرح:</span>
+            {STAGE_PALETTE_OPTIONS.filter((p) => p.id !== 'custom').map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  const u = new URL(window.location.href);
+                  u.searchParams.set('previewTheme', 'stage');
+                  u.searchParams.set('stageColor', p.id);
+                  window.location.href = u.toString();
+                }}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold',
+                  activeStagePaletteId === p.id
+                    ? 'bg-white text-[#141413]'
+                    : 'bg-white/12 text-white/80'
+                )}
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full ring-1 ring-white/40"
+                  style={{ backgroundColor: p.swatch }}
+                />
+                <span>{p.shortAr}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     );
   };
@@ -2147,8 +2205,8 @@ export function CustomerStorefront({
 
     return (
       <div
-        style={{ '--brand-accent': themeAccent }}
-        className="theme-stage min-h-dvh overflow-x-hidden bg-[#193F32] pb-28 text-[#F6EFE4]"
+        style={stageStyleVars}
+        className="theme-stage min-h-dvh overflow-x-hidden bg-[var(--stage-bg)] pb-28 text-[var(--stage-text)]"
       >
         {renderPreviewBar()}
         {renderExpiredBanner()}
@@ -2156,7 +2214,7 @@ export function CustomerStorefront({
           {/* Minimal Non-Sticky Top Bar (NO public Admin button!) */}
           <header className="flex items-center justify-between gap-2 pt-4 pb-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-[#F6EFE4]/20 bg-[#10291F]">
+              <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-[var(--stage-text)]/20 bg-[var(--stage-deep)]">
                 <img
                   src={storeInfo.logoImage}
                   alt={storeInfo.nameEn}
@@ -2164,7 +2222,7 @@ export function CustomerStorefront({
                 />
               </div>
               <div className="min-w-0 leading-none">
-                <div className="truncate text-[19px] font-bold tracking-tight text-[#F6EFE4]">
+                <div className="truncate text-[19px] font-bold tracking-tight text-[var(--stage-text)]">
                   {storeInfo.nameAr}
                 </div>
                 <div className="mt-1 truncate font-mono text-[10.5px] font-bold tracking-[0.16em] text-[var(--brand-accent)] uppercase">
@@ -2174,7 +2232,7 @@ export function CustomerStorefront({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/55 px-2.5 py-1.5 text-[10.5px] font-medium text-[#F6EFE4]/85">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--stage-text)]/18 bg-[var(--stage-deep)]/65 px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--stage-text)]/90">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]" />
                 <span className="max-w-[96px] truncate sm:max-w-[140px]">
                   {storeInfo.addressShort}
@@ -2184,14 +2242,14 @@ export function CustomerStorefront({
                 type="button"
                 onClick={() => setTrackerOpen(true)}
                 aria-label="تتبع الطلب"
-                className="grid h-9 w-9 place-items-center rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/60 text-[#F6EFE4] transition-colors hover:bg-[#22503F]"
+                className="grid h-9 w-9 place-items-center rounded-full border border-[var(--stage-text)]/18 bg-[var(--stage-deep)]/70 text-[var(--stage-text)] transition-colors hover:bg-[var(--stage-card)]"
               >
                 <Receipt size={16} weight="bold" />
               </button>
               <a
                 href={`tel:${storeInfo.phonePrimary}`}
                 aria-label="اتصال"
-                className="grid h-9 w-9 place-items-center rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/60 text-[#F6EFE4] transition-colors hover:bg-[#22503F]"
+                className="grid h-9 w-9 place-items-center rounded-full border border-[var(--stage-text)]/18 bg-[var(--stage-deep)]/70 text-[var(--stage-text)] transition-colors hover:bg-[var(--stage-card)]"
               >
                 <Phone size={16} weight="bold" />
               </a>
@@ -2203,26 +2261,29 @@ export function CustomerStorefront({
             <section
               onTouchStart={handleStageSwipeStart}
               onTouchEnd={handleStageSwipeEnd}
-              className="relative overflow-hidden rounded-[32px] border border-[#F6EFE4]/12 bg-gradient-to-b from-[#235644] via-[#193F32] to-[#10291F] px-4 pt-4 pb-5 text-center shadow-[0_20px_42px_rgba(6,20,14,0.45)]"
+              style={{
+                background: `linear-gradient(to bottom, var(--stage-hero-top), var(--stage-hero-mid), var(--stage-deep))`,
+              }}
+              className="relative overflow-hidden rounded-[32px] border border-[var(--stage-text)]/15 px-4 pt-4 pb-5 text-center shadow-[0_20px_42px_rgba(12,4,4,0.45)]"
             >
               {/* Soft Studio Radial Stage Rim Light */}
               <div
                 className="pointer-events-none absolute inset-x-0 top-6 mx-auto h-56 w-56 rounded-full"
                 style={{
                   background:
-                    'radial-gradient(circle, rgba(246,239,228,0.14) 0%, rgba(230,98,77,0.08) 42%, transparent 72%)',
+                    'radial-gradient(circle, rgba(255,248,242,0.16) 0%, rgba(255,176,32,0.08) 42%, transparent 72%)',
                 }}
               />
 
               <div className="relative z-10 flex items-center justify-between gap-2 text-[11px]">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#10291F]/65 px-3 py-1 font-bold text-[#F6EFE4] ring-1 ring-[#F6EFE4]/12">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--stage-deep)]/70 px-3 py-1 font-bold text-[var(--stage-text)] ring-1 ring-[var(--stage-text)]/15">
                   <Flame size={13} weight="fill" className="text-[var(--brand-accent)]" />
                   <span>
                     {settings.isOpen && !isSuspendedOrExpired ? 'مفتوح الآن' : 'مغلق'} · {storeInfo.hoursText}
                   </span>
                 </span>
                 {activeHero.badge && (
-                  <span className="rounded-full bg-[var(--brand-accent)] px-2.5 py-1 text-[10.5px] font-extrabold text-[#F6EFE4]">
+                  <span className="rounded-full bg-[var(--stage-badge-bg)] px-2.5 py-1 text-[10.5px] font-extrabold text-[var(--stage-badge-fg)]">
                     {activeHero.badge}
                   </span>
                 )}
@@ -2248,7 +2309,7 @@ export function CustomerStorefront({
                 ) : (
                   <div
                     key={activeHero.id}
-                    className="stage-drop-in relative z-10 h-[176px] w-[176px] overflow-hidden rounded-3xl shadow-[0_18px_28px_rgba(0,0,0,0.5)] ring-1 ring-[#F6EFE4]/15"
+                    className="stage-drop-in relative z-10 h-[176px] w-[176px] overflow-hidden rounded-3xl shadow-[0_18px_28px_rgba(0,0,0,0.5)] ring-1 ring-[var(--stage-text)]/15"
                   >
                     <img
                       src={heroVis.src}
@@ -2260,10 +2321,10 @@ export function CustomerStorefront({
               </button>
 
               <div className="relative z-10 mt-1">
-                <h1 className="m-0 text-[22px] font-extrabold leading-tight tracking-tight text-[#F6EFE4] sm:text-[25px]">
+                <h1 className="m-0 text-[22px] font-extrabold leading-tight tracking-tight text-[var(--stage-text)] sm:text-[25px]">
                   {activeHero.nameAr}
                 </h1>
-                <p className="mx-auto mt-1 m-0 max-w-[320px] line-clamp-1 text-xs text-[#F6EFE4]/68">
+                <p className="mx-auto mt-1 m-0 max-w-[320px] line-clamp-1 text-xs text-[var(--stage-text)]/72">
                   {activeHero.description}
                 </p>
 
@@ -2281,8 +2342,8 @@ export function CustomerStorefront({
                           className={cn(
                             'h-8 rounded-full px-3 text-[11px] font-bold transition-all',
                             active
-                              ? 'bg-[#F6EFE4] text-[#193F32] shadow-xs'
-                              : 'border border-[#F6EFE4]/18 bg-[#10291F]/55 text-[#F6EFE4]/78 hover:border-[#F6EFE4]/40'
+                              ? 'bg-[var(--stage-text)] text-[var(--stage-bg)] shadow-xs'
+                              : 'border border-[var(--stage-text)]/20 bg-[var(--stage-deep)]/60 text-[var(--stage-text)]/82 hover:border-[var(--stage-text)]/45'
                           )}
                         >
                           {shortTitle}
@@ -2297,7 +2358,7 @@ export function CustomerStorefront({
                   type="button"
                   disabled={!activeHero.available || isSuspendedOrExpired}
                   onClick={() => openCustomizeSheet(activeHero)}
-                  className="mt-3.5 inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[var(--brand-accent)] px-6 text-sm font-extrabold text-[#F6EFE4] shadow-[0_12px_24px_rgba(230,98,77,0.34)] transition-transform active:scale-98 disabled:opacity-50"
+                  className="mt-3.5 inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[var(--stage-cta-bg)] px-6 text-sm font-black text-[var(--stage-cta-fg)] shadow-[0_12px_24px_rgba(0,0,0,0.3)] transition-transform active:scale-98 disabled:opacity-50"
                 >
                   <span>اطلبه هسه</span>
                   <span className="tabular">· {formatIQD(activeHero.price)}</span>
@@ -2306,11 +2367,11 @@ export function CustomerStorefront({
             </section>
           )}
 
-          {/* Sticky Forest Category Pill Bar */}
+          {/* Sticky Stage Category Pill Bar */}
           <nav
             id="stage-menu"
             aria-label="أقسام المنيو"
-            className="sticky top-0 z-30 -mx-4 mt-3 bg-[#193F32]/95 px-4 py-3 backdrop-blur-md"
+            className="sticky top-0 z-30 -mx-4 mt-3 bg-[var(--stage-bg)]/95 px-4 py-3 backdrop-blur-md"
           >
             <div className="no-scrollbar flex items-center gap-2 overflow-x-auto">
               {[
@@ -2326,8 +2387,8 @@ export function CustomerStorefront({
                     className={cn(
                       'h-10 shrink-0 rounded-full px-4 text-[13px] font-semibold whitespace-nowrap transition-colors',
                       active
-                        ? 'bg-[#F6EFE4] font-bold text-[#193F32] shadow-xs'
-                        : 'border border-[#F6EFE4]/15 bg-transparent text-[#F6EFE4]/80 hover:border-[#F6EFE4]/35'
+                        ? 'bg-[var(--stage-text)] font-bold text-[var(--stage-bg)] shadow-xs'
+                        : 'border border-[var(--stage-text)]/20 bg-transparent text-[var(--stage-text)]/85 hover:border-[var(--stage-text)]/40'
                     )}
                   >
                     {tab.label}
@@ -2342,7 +2403,7 @@ export function CustomerStorefront({
             {groupedSections.map((sec) => (
               <section key={sec.id}>
                 <div className="mb-1 flex items-baseline justify-between">
-                  <h2 className="m-0 text-[24px] font-extrabold tracking-tight text-[#F6EFE4]">
+                  <h2 className="m-0 text-[24px] font-extrabold tracking-tight text-[var(--stage-text)]">
                     {sec.nameAr}
                   </h2>
                   <span className="ltr-num font-mono text-[11px] font-bold tracking-[0.12em] text-[var(--brand-accent)] uppercase">
@@ -2362,7 +2423,7 @@ export function CustomerStorefront({
                           key={item.id}
                           onClick={() => item.available && openCustomizeSheet(item)}
                           className={cn(
-                            'group relative col-span-2 -mt-4 flex cursor-pointer items-center justify-between gap-3 overflow-visible rounded-[26px] border border-[#F6EFE4]/12 bg-[#22503F] px-3.5 py-3 transition-colors hover:bg-[#275A47]',
+                            'group relative col-span-2 -mt-4 flex cursor-pointer items-center justify-between gap-3 overflow-visible rounded-[26px] border border-[var(--stage-text)]/15 bg-[var(--stage-card)] px-3.5 py-3 transition-colors hover:bg-[var(--stage-card-hover)]',
                             !item.available && 'cursor-not-allowed opacity-45'
                           )}
                         >
@@ -2373,7 +2434,7 @@ export function CustomerStorefront({
                                 className="pointer-events-none absolute inset-0 rounded-full"
                                 style={{
                                   background:
-                                    'radial-gradient(circle at 50% 58%, rgba(246,239,228,0.11) 0%, transparent 70%)',
+                                    'radial-gradient(circle at 50% 58%, rgba(255,248,242,0.14) 0%, transparent 70%)',
                                 }}
                               />
                               <span className="pointer-events-none absolute bottom-1 left-1/2 h-3 w-[68%] -translate-x-1/2 rounded-full bg-black/65 blur-[6px] transition-all duration-300 group-hover:scale-x-75 group-hover:opacity-40 group-active:scale-x-70 group-active:opacity-35" />
@@ -2385,7 +2446,7 @@ export function CustomerStorefront({
                                   className="stage-cutout-shadow pointer-events-none relative z-10 h-[112px] w-[112px] select-none object-contain object-bottom transition-transform duration-300 ease-out group-hover:-translate-y-2 group-hover:scale-[1.06] group-active:-translate-y-2.5 group-active:scale-[1.07]"
                                 />
                               ) : (
-                                <div className="relative z-10 h-[92px] w-[92px] overflow-hidden rounded-2xl shadow-[0_14px_20px_rgba(0,0,0,0.45)] ring-1 ring-[#F6EFE4]/15 transition-transform duration-300 group-hover:-translate-y-1.5">
+                                <div className="relative z-10 h-[92px] w-[92px] overflow-hidden rounded-2xl shadow-[0_14px_20px_rgba(0,0,0,0.45)] ring-1 ring-[var(--stage-text)]/15 transition-transform duration-300 group-hover:-translate-y-1.5">
                                   <img
                                     src={vis.src}
                                     alt={item.nameAr}
@@ -2397,15 +2458,15 @@ export function CustomerStorefront({
                             </div>
 
                             <div className="min-w-0">
-                              <h3 className="m-0 line-clamp-1 text-[15.5px] font-extrabold text-[#F6EFE4]">
+                              <h3 className="m-0 line-clamp-1 text-[15.5px] font-extrabold text-[var(--stage-text)]">
                                 {item.nameAr}
                               </h3>
                               <div className="mt-1 flex items-baseline gap-2">
-                                <span className="tabular text-[14.5px] font-extrabold text-[#F6EFE4]">
+                                <span className="tabular text-[14.5px] font-extrabold text-[var(--stage-text)]">
                                   {formatIQD(item.price)}
                                 </span>
                                 {item.originalPrice && (
-                                  <span className="tabular text-[11px] text-[#F6EFE4]/45 line-through">
+                                  <span className="tabular text-[11px] text-[var(--stage-text)]/50 line-through">
                                     {formatIQD(item.originalPrice)}
                                   </span>
                                 )}
@@ -2421,8 +2482,8 @@ export function CustomerStorefront({
                               className={cn(
                                 'grid h-10 min-w-[40px] shrink-0 place-items-center rounded-full px-2.5 shadow-md transition-transform active:scale-90',
                                 qty > 0
-                                  ? 'bg-[#F6EFE4] font-mono text-xs font-extrabold text-[#193F32]'
-                                  : 'bg-[var(--brand-accent)] text-[#F6EFE4]'
+                                  ? 'bg-[var(--stage-text)] font-mono text-xs font-extrabold text-[var(--stage-bg)]'
+                                  : 'bg-[var(--stage-cta-bg)] text-[var(--stage-cta-fg)]'
                               )}
                             >
                               {qty > 0 ? qty : <Plus size={18} weight="bold" />}
@@ -2437,7 +2498,7 @@ export function CustomerStorefront({
                         key={item.id}
                         onClick={() => item.available && openCustomizeSheet(item)}
                         className={cn(
-                          'group relative flex cursor-pointer flex-col justify-between overflow-visible rounded-[26px] border border-[#F6EFE4]/12 bg-[#22503F] px-3 pt-1 pb-3.5 transition-colors hover:bg-[#275A47]',
+                          'group relative flex cursor-pointer flex-col justify-between overflow-visible rounded-[26px] border border-[var(--stage-text)]/15 bg-[var(--stage-card)] px-3 pt-1 pb-3.5 transition-colors hover:bg-[var(--stage-card-hover)]',
                           !item.available && 'cursor-not-allowed opacity-45'
                         )}
                       >
@@ -2448,7 +2509,7 @@ export function CustomerStorefront({
                             className="pointer-events-none absolute inset-2 rounded-full"
                             style={{
                               background:
-                                'radial-gradient(circle at 50% 60%, rgba(246,239,228,0.12) 0%, rgba(230,98,77,0.05) 45%, transparent 74%)',
+                                'radial-gradient(circle at 50% 60%, rgba(255,248,242,0.14) 0%, rgba(255,176,32,0.06) 45%, transparent 74%)',
                             }}
                           />
                           {/* Ground Contact Shadow (shrinks & softens on Pick-Up) */}
@@ -2462,7 +2523,7 @@ export function CustomerStorefront({
                               className="stage-cutout-shadow pointer-events-none relative z-10 h-[130px] w-[130px] select-none object-contain object-bottom transition-transform duration-300 ease-out group-hover:-translate-y-2 group-hover:scale-[1.06] group-active:-translate-y-2.5 group-active:scale-[1.07] sm:h-[144px] sm:w-[144px]"
                             />
                           ) : (
-                            <div className="relative z-10 mb-1 h-[108px] w-[108px] overflow-hidden rounded-2xl shadow-[0_16px_22px_rgba(0,0,0,0.48)] ring-1 ring-[#F6EFE4]/15 transition-transform duration-300 ease-out group-hover:-translate-y-2 group-hover:scale-[1.04]">
+                            <div className="relative z-10 mb-1 h-[108px] w-[108px] overflow-hidden rounded-2xl shadow-[0_16px_22px_rgba(0,0,0,0.48)] ring-1 ring-[var(--stage-text)]/15 transition-transform duration-300 ease-out group-hover:-translate-y-2 group-hover:scale-[1.04]">
                               <img
                                 src={vis.src}
                                 alt={item.nameAr}
@@ -2475,18 +2536,18 @@ export function CustomerStorefront({
 
                         {/* Ultra-Clean 2-Line Body: Dish Title + Price & Big + Button */}
                         <div className="min-w-0">
-                          <h3 className="m-0 line-clamp-1 text-[14.5px] font-extrabold leading-snug text-[#F6EFE4]">
+                          <h3 className="m-0 line-clamp-1 text-[14.5px] font-extrabold leading-snug text-[var(--stage-text)]">
                             {item.nameAr}
                           </h3>
                         </div>
 
                         <div className="mt-2.5 flex items-center justify-between gap-1.5">
                           <div className="min-w-0">
-                            <div className="tabular truncate text-[13.5px] font-extrabold text-[#F6EFE4]">
+                            <div className="tabular truncate text-[13.5px] font-extrabold text-[var(--stage-text)]">
                               {formatIQD(item.price)}
                             </div>
                             {item.originalPrice && (
-                              <div className="tabular text-[10.5px] text-[#F6EFE4]/45 line-through">
+                              <div className="tabular text-[10.5px] text-[var(--stage-text)]/50 line-through">
                                 {formatIQD(item.originalPrice)}
                               </div>
                             )}
@@ -2500,8 +2561,8 @@ export function CustomerStorefront({
                               className={cn(
                                 'grid h-9 min-w-[38px] shrink-0 place-items-center rounded-full px-2 shadow-sm transition-transform active:scale-90',
                                 qty > 0
-                                  ? 'bg-[#F6EFE4] font-mono text-xs font-extrabold text-[#193F32]'
-                                  : 'bg-[var(--brand-accent)] text-[#F6EFE4]'
+                                  ? 'bg-[var(--stage-text)] font-mono text-xs font-extrabold text-[var(--stage-bg)]'
+                                  : 'bg-[var(--stage-cta-bg)] text-[var(--stage-cta-fg)]'
                               )}
                             >
                               {qty > 0 ? qty : <Plus size={18} weight="bold" />}
@@ -2516,19 +2577,19 @@ export function CustomerStorefront({
             ))}
           </div>
 
-          {/* Forest Contact & Location Footer Card */}
-          <footer id="store-footer" className="mt-9 rounded-[26px] border border-[#F6EFE4]/12 bg-[#10291F] p-4">
+          {/* Stage Contact & Location Footer Card */}
+          <footer id="store-footer" className="mt-9 rounded-[26px] border border-[var(--stage-text)]/14 bg-[var(--stage-deep)] p-4">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <div className="text-sm font-bold text-[#F6EFE4]">{storeInfo.addressAr}</div>
-                <div className="mt-1 flex items-center gap-2 text-xs text-[#F6EFE4]/65">
+                <div className="text-sm font-bold text-[var(--stage-text)]">{storeInfo.addressAr}</div>
+                <div className="mt-1 flex items-center gap-2 text-xs text-[var(--stage-text)]/70">
                   <Clock size={14} />
                   <span>يومياً {storeInfo.hoursText}</span>
                   <span>·</span>
                   <span className="ltr-num font-mono">{storeInfo.phonePrimary}</span>
                 </div>
               </div>
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#22503F] px-2.5 py-1 text-[11px] font-bold text-[#F6EFE4]">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--stage-card)] px-2.5 py-1 text-[11px] font-bold text-[var(--stage-text)]">
                 <Star size={12} weight="fill" className="text-[var(--brand-accent)]" />
                 {storeInfo.rating}
               </span>
@@ -2539,14 +2600,14 @@ export function CustomerStorefront({
                 href={storeInfo.mapsUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-[#F6EFE4] text-xs font-bold text-[#193F32]"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-[var(--stage-text)] text-xs font-bold text-[var(--stage-bg)]"
               >
                 <NavigationArrow size={14} weight="fill" />
                 <span>الخريطة</span>
               </a>
               <a
                 href={`tel:${storeInfo.phonePrimary}`}
-                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full border border-[#F6EFE4]/15 bg-[#22503F] text-xs font-bold text-[#F6EFE4]"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full border border-[var(--stage-text)]/18 bg-[var(--stage-card)] text-xs font-bold text-[var(--stage-text)]"
               >
                 <Phone size={14} weight="bold" />
                 <span>اتصال</span>
@@ -2568,12 +2629,12 @@ export function CustomerStorefront({
         {/* Floating Frosted-Glass Pill Bottom Cart Bar */}
         {!cartOpen && (
           <div className="fixed inset-x-0 bottom-3.5 z-40 mx-auto max-w-[448px] px-4 pb-[env(safe-area-inset-bottom)]">
-            <div className="flex items-center gap-2 rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/86 p-1.5 shadow-[0_14px_32px_rgba(0,0,0,0.45)] backdrop-blur-lg">
+            <div className="flex items-center gap-2 rounded-full border border-[var(--stage-text)]/18 bg-[var(--stage-deep)]/88 p-1.5 shadow-[0_14px_32px_rgba(0,0,0,0.48)] backdrop-blur-lg">
               <button
                 type="button"
                 aria-label="أعلى الصفحة"
                 onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-                className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-[#22503F] text-[#F6EFE4] transition-colors hover:bg-[#285A48]"
+                className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-[var(--stage-card)] text-[var(--stage-text)] transition-colors hover:bg-[var(--stage-card-hover)]"
               >
                 <House size={20} weight="bold" />
               </button>
@@ -2581,16 +2642,16 @@ export function CustomerStorefront({
               <button
                 type="button"
                 onClick={openCartModal}
-                className="flex h-12 flex-1 items-center justify-between rounded-full bg-[var(--brand-accent)] px-4 text-[#F6EFE4] transition-opacity active:opacity-90"
+                className="flex h-12 flex-1 items-center justify-between rounded-full bg-[var(--stage-cta-bg)] px-4 text-[var(--stage-cta-fg)] transition-opacity active:opacity-90"
               >
                 <div className="flex items-center gap-2">
                   <ShoppingBag size={18} weight="bold" />
-                  <span className="text-sm font-bold">السلة</span>
-                  <span className="ltr-num inline-flex h-6 min-w-[24px] items-center justify-center rounded-full bg-[#F6EFE4] px-1.5 font-mono text-xs font-extrabold text-[#193F32]">
+                  <span className="text-sm font-extrabold">السلة</span>
+                  <span className="ltr-num inline-flex h-6 min-w-[24px] items-center justify-center rounded-full bg-[var(--stage-deep)] px-1.5 font-mono text-xs font-extrabold text-[var(--stage-text)]">
                     {totalItemCount}
                   </span>
                 </div>
-                <span className="tabular text-sm font-bold">{formatIQD(grandTotal)}</span>
+                <span className="tabular text-sm font-black">{formatIQD(grandTotal)}</span>
               </button>
             </div>
           </div>
@@ -2629,6 +2690,7 @@ export function CustomerStorefront({
         hideHeader
         tone={sheetTone}
         accentColor={themeAccent}
+        styleVars={stageStyleVars}
         footer={
           customizingItem && (
             <div className="flex items-center gap-3">
@@ -2636,7 +2698,7 @@ export function CustomerStorefront({
                 className={cn(
                   'inline-flex h-12 items-center gap-2 rounded-full border px-2',
                   isTwoGuys
-                    ? 'border-[#F6EFE4]/15 bg-[#22503F]'
+                    ? 'border-[var(--stage-text,#F6EFE4)]/18 bg-[var(--stage-card,#22503F)]'
                     : isJoe
                     ? 'border-[#EAE3DE] bg-[#FAF0E8]'
                     : 'rounded-xl border-[#E7E4DE] bg-[#FAF9F7]'
@@ -2649,7 +2711,7 @@ export function CustomerStorefront({
                   className={cn(
                     'grid h-8 w-8 place-items-center rounded-full',
                     isTwoGuys
-                      ? 'text-[#F6EFE4] hover:bg-[#10291F]'
+                      ? 'text-[var(--stage-text,#F6EFE4)] hover:bg-[var(--stage-deep,#10291F)]'
                       : 'text-[#141413] hover:bg-black/5'
                   )}
                 >
@@ -2658,7 +2720,7 @@ export function CustomerStorefront({
                 <span
                   className={cn(
                     'ltr-num min-w-[22px] text-center text-sm font-bold',
-                    isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]'
+                    isTwoGuys ? 'text-[var(--stage-text,#F6EFE4)]' : 'text-[#141413]'
                   )}
                 >
                   {modalQty}
@@ -2670,7 +2732,7 @@ export function CustomerStorefront({
                   className={cn(
                     'grid h-8 w-8 place-items-center rounded-full',
                     isTwoGuys
-                      ? 'text-[#F6EFE4] hover:bg-[#10291F]'
+                      ? 'text-[var(--stage-text,#F6EFE4)] hover:bg-[var(--stage-deep,#10291F)]'
                       : 'text-[#141413] hover:bg-black/5'
                   )}
                 >
@@ -2708,25 +2770,30 @@ export function CustomerStorefront({
               (() => {
                 const custVis = getStageVisual(customizingItem);
                 return (
-                  <div className="relative overflow-hidden bg-gradient-to-b from-[#10291F] via-[#16382B] to-[#193F32] px-4 pt-5 pb-4">
+                  <div
+                    style={{
+                      background: `linear-gradient(to bottom, var(--stage-deep), var(--stage-bg))`,
+                    }}
+                    className="relative overflow-hidden px-4 pt-5 pb-4"
+                  >
                     <button
                       type="button"
                       aria-label="إغلاق"
                       onClick={() => setCustomizingItem(null)}
-                      className="absolute top-3 left-3 z-20 grid h-9 w-9 place-items-center rounded-full bg-[#10291F]/90 text-[#F6EFE4] ring-1 ring-[#F6EFE4]/15"
+                      className="absolute top-3 left-3 z-20 grid h-9 w-9 place-items-center rounded-full bg-[var(--stage-deep)]/90 text-[var(--stage-text)] ring-1 ring-[var(--stage-text)]/18"
                     >
                       <X size={18} weight="bold" />
                     </button>
 
                     <div className="flex items-center justify-center gap-1.5 pb-1">
                       {isStageUpgradedSize && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--brand-accent)] px-2.5 py-0.5 text-[10.5px] font-extrabold text-white shadow-xs">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--stage-badge-bg)] px-2.5 py-0.5 text-[10.5px] font-extrabold text-[var(--stage-badge-fg)] shadow-xs">
                           <Flame size={12} weight="fill" />
                           <span>حجم مضاعف</span>
                         </span>
                       )}
                       {isStageComboMeal && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[#F6EFE4] px-2.5 py-0.5 text-[10.5px] font-extrabold text-[#193F32] shadow-xs">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--stage-text)] px-2.5 py-0.5 text-[10.5px] font-extrabold text-[var(--stage-bg)] shadow-xs">
                           <span>+ فنكر ومشروب بارد</span>
                         </span>
                       )}
@@ -2899,7 +2966,7 @@ export function CustomerStorefront({
                       className={cn(
                         'rounded-full px-2 py-0.5 text-[10px] font-bold',
                         isTwoGuys
-                          ? 'bg-[#22503F] text-[#F6EFE4]/80'
+                          ? 'bg-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)]/85'
                           : isJoe
                           ? 'bg-[#FFE6D2] text-[var(--brand-accent)]'
                           : 'bg-[#F1EFEA] text-[#625E58]'
@@ -2912,7 +2979,7 @@ export function CustomerStorefront({
                     className={cn(
                       'divide-y rounded-2xl border',
                       isTwoGuys
-                        ? 'divide-[#F6EFE4]/10 border-[#F6EFE4]/12 bg-[#22503F]'
+                        ? 'divide-[var(--stage-text,#F6EFE4)]/12 border-[var(--stage-text,#F6EFE4)]/14 bg-[var(--stage-card,#22503F)]'
                         : isJoe
                         ? 'divide-[#EAE3DE] border-[#EAE3DE] bg-white'
                         : 'divide-[#ECEAE4] border-[#ECEAE4] bg-white'
@@ -3006,9 +3073,9 @@ export function CustomerStorefront({
                           className={cn(
                             'inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-bold transition-colors',
                             active
-                              ? 'border-[var(--brand-accent)] bg-[var(--brand-accent)] text-white'
+                              ? 'border-[var(--stage-cta-bg,var(--brand-accent))] bg-[var(--stage-cta-bg,var(--brand-accent))] text-[var(--stage-cta-fg,#FFFFFF)]'
                               : isTwoGuys
-                              ? 'border-[#F6EFE4]/18 bg-[#22503F] text-[#F6EFE4]/85'
+                              ? 'border-[var(--stage-text,#F6EFE4)]/20 bg-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)]/90'
                               : isJoe
                               ? 'border-[#EAE3DE] bg-white text-[#6E605B]'
                               : 'border-[#E7E4DE] bg-[#FAF9F7] text-[#625E58]'
@@ -3038,7 +3105,7 @@ export function CustomerStorefront({
                     className={cn(
                       'divide-y rounded-2xl border',
                       isTwoGuys
-                        ? 'divide-[#F6EFE4]/10 border-[#F6EFE4]/12 bg-[#22503F]'
+                        ? 'divide-[var(--stage-text,#F6EFE4)]/12 border-[var(--stage-text,#F6EFE4)]/14 bg-[var(--stage-card,#22503F)]'
                         : isJoe
                         ? 'divide-[#EAE3DE] border-[#EAE3DE] bg-white'
                         : 'divide-[#ECEAE4] border-[#ECEAE4] bg-white'
@@ -3053,7 +3120,7 @@ export function CustomerStorefront({
                           onClick={() => toggleAddon(addon.id)}
                           className={cn(
                             'flex w-full items-center justify-between gap-3 px-3.5 py-3 text-right transition-colors',
-                            isTwoGuys ? 'active:bg-[#285A48]' : 'active:bg-[#FAF9F7]'
+                            isTwoGuys ? 'active:bg-[var(--stage-card-hover,#285A48)]' : 'active:bg-[#FAF9F7]'
                           )}
                         >
                           <div className="flex items-center gap-3">
@@ -3061,9 +3128,9 @@ export function CustomerStorefront({
                               className={cn(
                                 'grid h-5 w-5 place-items-center rounded-md border transition-colors',
                                 checked
-                                  ? 'border-[var(--brand-accent)] bg-[var(--brand-accent)] text-white'
+                                  ? 'border-[var(--stage-cta-bg,var(--brand-accent))] bg-[var(--stage-cta-bg,var(--brand-accent))] text-[var(--stage-cta-fg,#FFFFFF)]'
                                   : isTwoGuys
-                                  ? 'border-[#F6EFE4]/30 bg-[#10291F]'
+                                  ? 'border-[var(--stage-text,#F6EFE4)]/30 bg-[var(--stage-deep,#10291F)]'
                                   : 'border-[#CFCBC3] bg-white'
                               )}
                             >
@@ -3104,6 +3171,7 @@ export function CustomerStorefront({
         title={isTwoGuys ? 'سلتك والطلب' : 'سلة الطلبات'}
         tone={sheetTone}
         accentColor={themeAccent}
+        styleVars={stageStyleVars}
         footer={
           cartItemsEnriched.length > 0 && (
             <Button
@@ -3130,7 +3198,7 @@ export function CustomerStorefront({
                     ? 'bg-[#25B864]/20 text-[#86EFAC]'
                     : 'bg-[#EEFBF3] text-[#15803D]'
                   : isTwoGuys
-                  ? 'bg-[#22503F] text-[#F6EFE4]'
+                  ? 'bg-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)]'
                   : isJoe
                   ? 'bg-[#FFE6D2] text-[#1A0E0C]'
                   : 'bg-[#FAF9F7] border border-[#ECEAE4] text-[#141413]'
@@ -3227,7 +3295,7 @@ export function CustomerStorefront({
                   className={cn(
                     'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-1',
                     isTwoGuys
-                      ? 'border-[#F6EFE4]/15 bg-[#22503F]'
+                      ? 'border-[var(--stage-text,#F6EFE4)]/18 bg-[var(--stage-card,#22503F)]'
                       : 'rounded-xl border-[#E7E4DE] bg-white'
                   )}
                 >
@@ -3237,7 +3305,7 @@ export function CustomerStorefront({
                     className={cn(
                       'grid h-6 w-6 place-items-center rounded-full',
                       isTwoGuys
-                        ? 'text-[#F6EFE4] hover:bg-[#10291F]'
+                        ? 'text-[var(--stage-text,#F6EFE4)] hover:bg-[var(--stage-deep,#10291F)]'
                         : 'text-[#141413] hover:bg-[#F1EFEA]'
                     )}
                   >
@@ -3252,7 +3320,7 @@ export function CustomerStorefront({
                     className={cn(
                       'grid h-6 w-6 place-items-center rounded-full',
                       isTwoGuys
-                        ? 'text-[#F6EFE4] hover:bg-[#10291F]'
+                        ? 'text-[var(--stage-text,#F6EFE4)] hover:bg-[var(--stage-deep,#10291F)]'
                         : 'text-[#141413] hover:bg-[#F1EFEA]'
                     )}
                   >
@@ -3274,7 +3342,7 @@ export function CustomerStorefront({
                     className={cn(
                       'flex w-[148px] shrink-0 items-center gap-2 rounded-2xl border p-2',
                       isTwoGuys
-                        ? 'border-[#F6EFE4]/15 bg-[#22503F]'
+                        ? 'border-[var(--stage-text,#F6EFE4)]/18 bg-[var(--stage-card,#22503F)]'
                         : isJoe
                         ? 'border-[#EAE3DE] bg-white'
                         : 'border-[#E7E4DE] bg-white'
@@ -3289,7 +3357,7 @@ export function CustomerStorefront({
                       <div
                         className={cn(
                           'truncate text-[11.5px] font-bold',
-                          isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]'
+                          isTwoGuys ? 'text-[var(--stage-text,#F6EFE4)]' : 'text-[#141413]'
                         )}
                       >
                         {cs.nameAr}
@@ -3304,7 +3372,7 @@ export function CustomerStorefront({
                             addToCart(cs, [], 1);
                             toast.success(`أضيف ${cs.nameAr}`);
                           }}
-                          className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[var(--brand-accent)] text-white"
+                          className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[var(--stage-cta-bg,var(--brand-accent))] text-[var(--stage-cta-fg,#FFFFFF)]"
                           aria-label={`إضافة ${cs.nameAr}`}
                         >
                           <Plus size={12} weight="bold" />
@@ -3391,10 +3459,13 @@ export function CustomerStorefront({
                     onChangeArea={setDeliveryArea}
                     gpsLocation={gpsLocation}
                     onChangeGps={setGpsLocation}
+                    onSuggestLandmark={(street) => {
+                      if (street) setDeliveryLandmark((prev) => (prev.trim() ? prev : street));
+                    }}
                     baghdadAreas={baghdadAreas}
                     deliveryEstimate={deliveryEstimate}
                     tone={sheetTone}
-                    accentColor={themeAccent}
+                    accentColor={isStage ? stagePalette.bg : themeAccent}
                   />
                 </Suspense>
               ) : (
@@ -3668,6 +3739,7 @@ export function CustomerStorefront({
         title="تتبع الطلب"
         tone={sheetTone}
         accentColor={themeAccent}
+        styleVars={stageStyleVars}
       >
         {trackedOrder ? (
           <div className="space-y-4">
@@ -3724,7 +3796,7 @@ export function CustomerStorefront({
                           reached
                             ? 'bg-[var(--brand-accent)]'
                             : isTwoGuys
-                            ? 'bg-[#22503F]'
+                            ? 'bg-[var(--stage-card,#22503F)]'
                             : 'bg-[#E7E4DE]'
                         )}
                       />
@@ -3752,7 +3824,7 @@ export function CustomerStorefront({
               className={cn(
                 'divide-y rounded-2xl border px-3.5',
                 isTwoGuys
-                  ? 'divide-[#F6EFE4]/10 border-[#F6EFE4]/12 bg-[#22503F]'
+                  ? 'divide-[var(--stage-text,#F6EFE4)]/12 border-[var(--stage-text,#F6EFE4)]/14 bg-[var(--stage-card,#22503F)]'
                   : 'divide-[#ECEAE4] border-[#ECEAE4] bg-white'
               )}
             >
@@ -3830,7 +3902,7 @@ export function CustomerStorefront({
                 className={cn(
                   'inline-flex h-11 items-center justify-center gap-2 rounded-xl border text-xs font-bold',
                   isTwoGuys
-                    ? 'border-[#F6EFE4]/15 bg-[#22503F] text-[#F6EFE4]'
+                    ? 'border-[var(--stage-text,#F6EFE4)]/18 bg-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)]'
                     : 'border-[#E7E4DE] bg-white text-[#141413]'
                 )}
               >

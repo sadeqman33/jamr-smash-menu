@@ -59,6 +59,7 @@ import {
 } from '../lib/api';
 import { formatAttributionLabel } from '../lib/tracking';
 import { compressCover, compressLogo, compressMenuPhoto } from '../lib/imageUpload';
+import { resolveStagePalette, STAGE_PALETTE_OPTIONS } from '../lib/stagePalette';
 
 const PICKUP_SLOT_LABELS = {
   asap: 'أقرب وقت',
@@ -102,26 +103,35 @@ const THEME_CARDS = [
   },
 ];
 
-function ThemeMiniPreview({ themeId }) {
+function ThemeMiniPreview({ themeId, stagePalette = 'red', accentColor = '#C8281D' }) {
   if (themeId === 'stage') {
+    const pal = resolveStagePalette(stagePalette, accentColor);
     return (
-      <div className="flex h-[108px] w-full flex-col justify-between overflow-hidden rounded-xl border border-[#22503F] bg-gradient-to-b from-[#235644] via-[#193F32] to-[#10291F] p-2">
+      <div
+        className="flex h-[108px] w-full flex-col justify-between overflow-hidden rounded-xl border border-white/15 p-2"
+        style={{
+          background: `linear-gradient(to bottom, ${pal.heroTop}, ${pal.bg}, ${pal.deep})`,
+        }}
+      >
         <div className="flex items-center justify-between">
-          <div className="h-2.5 w-11 rounded-full bg-[#F6EFE4]" />
-          <div className="h-2.5 w-7 rounded-full bg-[#E6624D]" />
+          <div className="h-2.5 w-11 rounded-full" style={{ backgroundColor: pal.text }} />
+          <div className="h-2.5 w-7 rounded-full" style={{ backgroundColor: pal.ctaBg }} />
         </div>
         <div className="relative mx-auto flex flex-col items-center">
           <div className="h-5 w-7 rounded-t-full rounded-b-md bg-[#D9822B] shadow-[0_6px_8px_rgba(0,0,0,0.55)]" />
           <div className="-mt-0.5 h-1 w-6 rounded-full bg-black/70 blur-[1px]" />
         </div>
         <div className="grid grid-cols-2 gap-1.5 pt-1">
-          <div className="relative rounded-lg bg-[#22503F] p-1.5 pt-2.5">
-            <div className="mx-auto -mt-3.5 h-3.5 w-4 rounded-t-full rounded-b-sm bg-[#E6624D] shadow-[0_4px_5px_rgba(0,0,0,0.5)]" />
-            <div className="mt-1.5 h-1.5 w-8 rounded-full bg-[#F6EFE4]/85" />
+          <div className="relative rounded-lg p-1.5 pt-2.5" style={{ backgroundColor: pal.card }}>
+            <div
+              className="mx-auto -mt-3.5 h-3.5 w-4 rounded-t-full rounded-b-sm shadow-[0_4px_5px_rgba(0,0,0,0.5)]"
+              style={{ backgroundColor: pal.ctaBg }}
+            />
+            <div className="mt-1.5 h-1.5 w-8 rounded-full opacity-85" style={{ backgroundColor: pal.text }} />
           </div>
-          <div className="relative rounded-lg bg-[#22503F] p-1.5 pt-2.5">
+          <div className="relative rounded-lg p-1.5 pt-2.5" style={{ backgroundColor: pal.card }}>
             <div className="mx-auto -mt-3.5 h-3.5 w-4 rounded-t-full rounded-b-sm bg-[#F5A623] shadow-[0_4px_5px_rgba(0,0,0,0.5)]" />
-            <div className="mt-1.5 h-1.5 w-8 rounded-full bg-[#F6EFE4]/85" />
+            <div className="mt-1.5 h-1.5 w-8 rounded-full opacity-85" style={{ backgroundColor: pal.text }} />
           </div>
         </div>
       </div>
@@ -305,6 +315,7 @@ export function AdminDashboard({
   const [newPinDraft, setNewPinDraft] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingThemeId, setSavingThemeId] = useState('');
+  const [savingStagePaletteId, setSavingStagePaletteId] = useState('');
 
   // Promo Codes Manager
   const [promosDraft, setPromosDraft] = useState(promoCodes);
@@ -830,6 +841,23 @@ export function AdminDashboard({
       toast.error(err.message);
     } finally {
       setSavingThemeId('');
+    }
+  }
+
+  async function handleSelectStagePalette(paletteId) {
+    setSavingStagePaletteId(paletteId);
+    try {
+      await apiRequest(`/api/s/${tenantSlug}/settings`, {
+        method: 'PATCH',
+        body: JSON.stringify({ theme: 'stage', stagePalette: paletteId }),
+      });
+      await onSyncNow?.();
+      const label = STAGE_PALETTE_OPTIONS.find((p) => p.id === paletteId)?.labelAr || paletteId;
+      toast.success(`تم تفعيل مسرح الـ 3D بلون: ${label}`);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setSavingStagePaletteId('');
     }
   }
 
@@ -1908,7 +1936,11 @@ export function AdminDashboard({
                           : 'border-[#E7E4DE] bg-white hover:border-[#CFCBC3]'
                       )}
                     >
-                      <ThemeMiniPreview themeId={card.id} />
+                      <ThemeMiniPreview
+                        themeId={card.id}
+                        stagePalette={settings.stagePalette || 'red'}
+                        accentColor={storeInfo.accentColor}
+                      />
                       <div className="mt-3 flex items-center justify-between gap-1.5">
                         <span className="text-sm font-extrabold text-[#141413]">{card.title}</span>
                         {isActive ? (
@@ -1928,6 +1960,56 @@ export function AdminDashboard({
                     </button>
                   );
                 })}
+              </div>
+
+              {/* 3D Stage Full-Color Palette Picker */}
+              <div className="mt-4 rounded-2xl border border-[#ECEAE4] bg-[#FAF9F7] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-extrabold text-[#141413]">
+                      لون مسرح المجسّم الحي بالكامل (3D Stage Color)
+                    </div>
+                    <div className="text-[11px] text-[#625E58]">
+                      غيّر لون الخلفية والكروت والمنصّة والنوافذ بالكامل بضغطة واحدة
+                    </div>
+                  </div>
+                  <span className="rounded-full bg-white px-2.5 py-0.5 text-[10.5px] font-bold text-[#C8281D] ring-1 ring-[#E7E4DE]">
+                    {STAGE_PALETTE_OPTIONS.find((p) => p.id === (settings.stagePalette || 'red'))
+                      ?.labelAr || 'أحمر جمر الناري'}
+                  </span>
+                </div>
+
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {STAGE_PALETTE_OPTIONS.map((pal) => {
+                    const active = (settings.stagePalette || 'red') === pal.id && currentTheme === 'stage';
+                    const swatchHex = pal.id === 'custom' ? storeInfo.accentColor || pal.swatch : pal.swatch;
+                    return (
+                      <button
+                        key={pal.id}
+                        type="button"
+                        disabled={Boolean(savingStagePaletteId)}
+                        onClick={() => handleSelectStagePalette(pal.id)}
+                        className={cn(
+                          'inline-flex h-10 items-center gap-2 rounded-xl border px-3 text-xs font-bold transition-all',
+                          active
+                            ? 'border-[#141413] bg-[#141413] text-white shadow-xs'
+                            : 'border-[#E7E4DE] bg-white text-[#141413] hover:border-[#CFCBC3]'
+                        )}
+                      >
+                        <span
+                          className="relative grid h-4 w-4 place-items-center rounded-full ring-1 ring-black/15"
+                          style={{ backgroundColor: swatchHex }}
+                        >
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: pal.ctaSwatch }}
+                          />
+                        </span>
+                        <span>{savingStagePaletteId === pal.id ? '...' : pal.labelAr}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </section>
 

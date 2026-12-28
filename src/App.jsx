@@ -6,6 +6,7 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { SuperAdminDashboard } from './components/SuperAdminDashboard';
 import { QrPagerView } from './components/QrPagerView';
 import { apiRequest, playOrderChime } from './lib/api';
+import { resolveStagePalette } from './lib/stagePalette';
 import { captureAttributionFromUrl } from './lib/tracking';
 
 // Capture UTMs & fbclid/ttclid immediately BEFORE any route normalization
@@ -15,20 +16,21 @@ function parseLocation() {
   const pathname = decodeURIComponent(window.location.pathname).replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(window.location.search);
   const previewTheme = params.get('previewTheme') || '';
+  const stageColor = params.get('stageColor') || '';
   const offerId = params.get('offer') || '';
   const promoCode = params.get('promo') || '';
 
   if (pathname === '/super-admin') {
-    return { view: 'super-admin', slug: null, previewTheme, offerId, promoCode, isCheckout: false };
+    return { view: 'super-admin', slug: null, previewTheme, stageColor, offerId, promoCode, isCheckout: false };
   }
   if (pathname === '/admin') {
-    return { view: 'admin', slug: 'jamr', previewTheme, offerId, promoCode, isCheckout: false };
+    return { view: 'admin', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, isCheckout: false };
   }
   if (pathname === '/demo') {
-    return { view: 'store', slug: 'jamr', previewTheme, offerId, promoCode, isCheckout: false };
+    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, isCheckout: false };
   }
   if (pathname === '/checkout') {
-    return { view: 'store', slug: 'jamr', previewTheme, offerId, promoCode, isCheckout: true };
+    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, isCheckout: true };
   }
 
   const tenantPagerMatch = pathname.match(/^\/s\/([a-z0-9-]+)\/pager\/([A-Za-z0-9-]+)$/i);
@@ -38,6 +40,7 @@ function parseLocation() {
       slug: tenantPagerMatch[1].toLowerCase(),
       pagerCode: tenantPagerMatch[2].toUpperCase(),
       previewTheme,
+      stageColor,
       offerId,
       promoCode,
       isCheckout: false,
@@ -51,6 +54,7 @@ function parseLocation() {
       slug: 'jamr',
       pagerCode: legacyPagerMatch[1].toUpperCase(),
       previewTheme,
+      stageColor,
       offerId,
       promoCode,
       isCheckout: false,
@@ -63,6 +67,7 @@ function parseLocation() {
       view: 'admin',
       slug: tenantAdminMatch[1].toLowerCase(),
       previewTheme,
+      stageColor,
       offerId,
       promoCode,
       isCheckout: false,
@@ -75,6 +80,7 @@ function parseLocation() {
       view: 'store',
       slug: tenantCheckoutMatch[1].toLowerCase(),
       previewTheme,
+      stageColor,
       offerId,
       promoCode,
       isCheckout: true,
@@ -87,13 +93,14 @@ function parseLocation() {
       view: 'store',
       slug: tenantStoreMatch[1].toLowerCase(),
       previewTheme,
+      stageColor,
       offerId,
       promoCode,
       isCheckout: false,
     };
   }
 
-  return { view: 'landing', slug: null, previewTheme, offerId, promoCode, isCheckout: false };
+  return { view: 'landing', slug: null, previewTheme, stageColor, offerId, promoCode, isCheckout: false };
 }
 
 const EMPTY_STATS = {
@@ -375,11 +382,17 @@ export default function App() {
     if (metaTheme) {
       if (loc.view === 'admin') metaTheme.setAttribute('content', '#FFFFFF');
       else if (loc.view === 'pager') metaTheme.setAttribute('content', '#161514');
-      else if (activeTheme === 'twoguys' || activeTheme === 'stage') metaTheme.setAttribute('content', '#193F32');
+      else if (activeTheme === 'stage') {
+        const pal = resolveStagePalette(
+          loc.stageColor || settings.stagePalette || 'red',
+          storeInfo.accentColor
+        );
+        metaTheme.setAttribute('content', pal.themeColor);
+      } else if (activeTheme === 'twoguys') metaTheme.setAttribute('content', '#193F32');
       else if (activeTheme === 'joeburger') metaTheme.setAttribute('content', '#FEFBF8');
       else metaTheme.setAttribute('content', '#FFFFFF');
     }
-  }, [loc.view, loc.previewTheme, bootData, platformData]);
+  }, [loc.view, loc.previewTheme, loc.stageColor, bootData, platformData]);
 
   async function handleLookupOrder(code) {
     const res = await apiRequest(`/api/s/${activeSlug}/orders/${encodeURIComponent(code)}`);
@@ -511,6 +524,7 @@ export default function App() {
           }}
           onGoLanding={() => navigatePath('/')}
           previewTheme={loc.previewTheme}
+          previewStagePalette={loc.stageColor}
           initialCheckoutOpen={loc.isCheckout}
           initialOfferId={loc.offerId}
           initialPromoCode={loc.promoCode}

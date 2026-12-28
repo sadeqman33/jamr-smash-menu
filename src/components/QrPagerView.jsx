@@ -28,6 +28,7 @@ import {
   toWhatsappLink,
   unlockAudioContext,
 } from '../lib/api';
+import { locateFastGps } from '../lib/gps';
 
 const PAGER_STEPS = [
   { key: 'new', label: 'تم الاستلام' },
@@ -203,7 +204,7 @@ export function QrPagerView({ tenantSlug = 'jamr', pagerCode = '', bootData, onO
       .catch(() => {});
   }, [features.loyalty, phoneInput, phoneLinked, order?.hasPhone, order?.status, tenantSlug]);
 
-  // Live Car Arrival Radar (watchPosition -> auto notify when <= 300m from branch)
+  // Live Car Arrival Radar (Fast initial lock <250ms + continuous watchPosition <= 300m)
   useEffect(() => {
     if (!radarActive || !order || order.customerApproaching) return;
     if (!('geolocation' in navigator)) {
@@ -212,34 +213,39 @@ export function QrPagerView({ tenantSlug = 'jamr', pagerCode = '', bootData, onO
       return;
     }
     const branchCoords = order.branchCoordinates || storeInfo.coordinates || { lat: 33.3152, lng: 44.3468 };
-    const id = navigator.geolocation.watchPosition(
-      async (pos) => {
-        setRadarError('');
-        const km = haversineKmClient(
-          { lat: pos.coords.latitude, lng: pos.coords.longitude },
-          branchCoords
-        );
-        if (km === null) return;
-        const meters = Math.round(km * 1000);
-        setRadarDistanceM(meters);
-        if (meters <= 300) {
-          setRadarActive(false);
-          try {
-            const res = await apiRequest(`/api/s/${tenantSlug}/orders/${order.code}/approaching`, {
-              method: 'POST',
-              body: JSON.stringify({
-                lat: pos.coords.latitude,
-                lng: pos.coords.longitude,
-                distanceMeters: meters,
-              }),
-            });
-            if (res.order) setOrder(res.order);
-            toast.success('🚗 تم إبلاغ الكاشير بوصولك قرب الفرع!');
-          } catch {
-            // ignore transient network error
-          }
+    let triggered = false;
+
+    const handleCoords = async (lat, lng) => {
+      setRadarError('');
+      const km = haversineKmClient({ lat, lng }, branchCoords);
+      if (km === null) return;
+      const meters = Math.round(km * 1000);
+      setRadarDistanceM(meters);
+      if (meters <= 300 && !triggered) {
+        triggered = true;
+        setRadarActive(false);
+        try {
+          const res = await apiRequest(`/api/s/${tenantSlug}/orders/${order.code}/approaching`, {
+            method: 'POST',
+            body: JSON.stringify({ lat, lng, distanceMeters: meters }),
+          });
+          if (res.order) setOrder(res.order);
+          toast.success('🚗 تم إبلاغ الكاشير بوصولك قرب الفرع!');
+        } catch {
+          triggered = false;
         }
-      },
+      }
+    };
+
+    // Instant Stage-1 fix so distance in meters displays immediately (<250ms)
+    const cancelFast = locateFastGps({
+      refineDurationMs: 2500,
+      onFix: (fix) => handleCoords(fix.lat, fix.lng),
+      onError: () => {},
+    });
+
+    const id = navigator.geolocation.watchPosition(
+      (pos) => handleCoords(pos.coords.latitude, pos.coords.longitude),
       () => {
         setRadarError('تعذّر قراءة موقعك — فعّل الموقع أو اضغط "وصلت أمام الفرع الآن"');
         setRadarActive(false);
@@ -248,6 +254,7 @@ export function QrPagerView({ tenantSlug = 'jamr', pagerCode = '', bootData, onO
     );
     watchIdRef.current = id;
     return () => {
+      cancelFast();
       if (watchIdRef.current !== null) {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;

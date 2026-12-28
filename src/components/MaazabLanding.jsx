@@ -25,10 +25,10 @@ const THEME_SHOWCASE = [
   {
     id: 'stage',
     title: 'المجسّم الحي (3D Stage)',
-    subtitle: 'أخضر زمردي فاخر + بركر مفرّغ بدون إطار بظل مزدوج واقعي وتخصيص حي للمجسّم',
+    subtitle: 'بركر مفرّغ بدون إطار بظل مزدوج وتخصيص حي — بأي لون (أحمر ناري، أخضر، فحمي)',
     tag: 'الأقوى بصرياً ✨',
-    bgClass: 'bg-gradient-to-b from-[#235644] via-[#193F32] to-[#10291F] border-[#2A634F] text-[#F6EFE4]',
-    accentDot: '#E6624D',
+    bgClass: 'bg-gradient-to-b from-[#B52020] via-[#8E1616] to-[#5C0C0C] border-[#C73232] text-[#FFF8F2]',
+    accentDot: '#FFB020',
   },
   {
     id: 'clean',

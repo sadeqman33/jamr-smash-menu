@@ -8,6 +8,7 @@ import {
 } from './seed.mjs';
 
 export const VALID_THEMES = ['clean', 'joeburger', 'twoguys', 'stage'];
+export const VALID_STAGE_PALETTES = ['red', 'burgundy', 'forest', 'obsidian', 'custom'];
 export const VALID_PLANS = ['dhiyafa', 'azeema', 'diwan', 'signature'];
 export const VALID_BILLING_CYCLES = ['monthly', 'annual', 'lifetime'];
 export const VALID_STATUSES = ['new', 'preparing', 'ready', 'completed', 'cancelled'];
@@ -196,6 +197,7 @@ export function normalizeTenantData(data) {
   }
   const settings = { ...INITIAL_STORE.settings, ...(base.settings || {}) };
   if (!VALID_THEMES.includes(settings.theme)) settings.theme = 'clean';
+  if (!VALID_STAGE_PALETTES.includes(settings.stagePalette)) settings.stagePalette = 'red';
   if (!['flat', 'distance'].includes(settings.deliveryPricingMode)) {
     settings.deliveryPricingMode = 'distance';
   }

@@ -1,4 +1,4 @@
-export const SHOWROOM_SEED_VERSION = 4;
+export const SHOWROOM_SEED_VERSION = 5;
 
 export const PLAN_FEATURES = {
   dhiyafa: {
@@ -237,6 +237,7 @@ export const INITIAL_STORE = {
   settings: {
     seedVersion: SHOWROOM_SEED_VERSION,
     theme: 'stage',
+    stagePalette: 'red',
     isOpen: true,
     deliveryEnabled: true,
     pickupEnabled: true,

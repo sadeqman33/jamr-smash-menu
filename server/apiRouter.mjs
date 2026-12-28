@@ -6,6 +6,7 @@ import {
   VALID_BILLING_CYCLES,
   VALID_LOYALTY_REWARDS,
   VALID_PLANS,
+  VALID_STAGE_PALETTES,
   VALID_STATUSES,
   VALID_THEMES,
   VALID_WHATSAPP_MODES,
@@ -1229,6 +1230,12 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
           return sendJson(req, res, 400, { error: 'ستايل التصميم غير صالح' });
         }
         tenantData.settings.theme = body.theme;
+      }
+      if (body.stagePalette !== undefined) {
+        if (!VALID_STAGE_PALETTES.includes(body.stagePalette)) {
+          return sendJson(req, res, 400, { error: 'لون المسرح غير صالح' });
+        }
+        tenantData.settings.stagePalette = body.stagePalette;
       }
       for (const key of [
         'isOpen',

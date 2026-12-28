@@ -12,12 +12,14 @@ const buttonVariants = cva(
     variants: {
       variant: {
         primary: 'bg-[#141413] text-white hover:bg-[#292826]',
-        brand: 'bg-[var(--brand-accent,#C8281D)] text-white hover:brightness-95',
+        brand:
+          'bg-[var(--stage-cta-bg,var(--brand-accent,#C8281D))] text-[var(--stage-cta-fg,#FFFFFF)] hover:brightness-95',
         secondary: 'bg-[#F1EFEA] text-[#141413] hover:bg-[#E7E4DE]',
         outline: 'border border-[#E7E4DE] bg-white text-[#141413] hover:bg-[#F6F5F3]',
         forestOutline:
-          'border border-[#F6EFE4]/15 bg-[#22503F] text-[#F6EFE4] hover:bg-[#285A48]',
-        forestPrimary: 'bg-[#F6EFE4] text-[#193F32] hover:bg-[#EDE4D4]',
+          'border border-[var(--stage-text,#F6EFE4)]/18 bg-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)] hover:bg-[var(--stage-card-hover,#285A48)]',
+        forestPrimary:
+          'bg-[var(--stage-text,#F6EFE4)] text-[var(--stage-bg,#193F32)] hover:opacity-92',
         ghost: 'text-[#625E58] hover:bg-[#F1EFEA] hover:text-[#141413]',
         success: 'bg-[#15803D] text-white hover:bg-[#166534]',
         dangerOutline: 'border border-[#FECACA] bg-white text-[#C8281D] hover:bg-[#FDF2F1]',
@@ -71,7 +73,7 @@ export function TabsList({ className, tone = 'light', ...props }) {
       className={cn(
         'inline-flex w-full items-center p-1',
         tone === 'forest'
-          ? 'rounded-2xl bg-[#10291F] text-[#F6EFE4]/70'
+          ? 'rounded-2xl bg-[var(--stage-deep,#10291F)] text-[var(--stage-text,#F6EFE4)]/70'
           : tone === 'cream'
           ? 'rounded-full bg-[#FAF0E8] text-[#6E605B]'
           : 'rounded-xl bg-[#F1EFEA] text-[#625E58]',
@@ -88,7 +90,7 @@ export function TabsTrigger({ className, tone = 'light', ...props }) {
       className={cn(
         'inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap px-3 py-2 text-[13px] font-semibold transition-all duration-150',
         tone === 'forest'
-          ? 'rounded-xl data-[state=active]:bg-[#F6EFE4] data-[state=active]:text-[#193F32] data-[state=active]:shadow-sm'
+          ? 'rounded-xl data-[state=active]:bg-[var(--stage-text,#F6EFE4)] data-[state=active]:text-[var(--stage-bg,#193F32)] data-[state=active]:shadow-sm'
           : tone === 'cream'
           ? 'rounded-full data-[state=active]:bg-white data-[state=active]:text-[#1A0E0C] data-[state=active]:shadow-[0_1px_3px_rgba(26,14,12,0.08)]'
           : 'rounded-lg data-[state=active]:bg-white data-[state=active]:text-[#141413] data-[state=active]:shadow-[0_1px_2px_rgba(0,0,0,0.08)]',
@@ -106,27 +108,37 @@ export function BottomSheet({
   hideHeader = false,
   tone = 'light',
   accentColor,
+  styleVars,
   footer,
   children,
 }) {
   const isForest = tone === 'forest';
   const isCream = tone === 'cream';
+  const mergedStyle = {
+    ...(accentColor ? { '--brand-accent': accentColor } : {}),
+    ...(styleVars || {}),
+  };
 
   return (
     <Drawer.Root open={open} onOpenChange={onOpenChange}>
       <Drawer.Portal>
         <Drawer.Overlay
+          style={
+            isForest && styleVars?.['--stage-overlay']
+              ? { backgroundColor: styleVars['--stage-overlay'] }
+              : undefined
+          }
           className={cn(
             'fixed inset-0 z-50 backdrop-blur-[2px]',
             isForest ? 'bg-[#081711]/70' : 'bg-black/45'
           )}
         />
         <Drawer.Content
-          style={accentColor ? { '--brand-accent': accentColor } : undefined}
+          style={Object.keys(mergedStyle).length ? mergedStyle : undefined}
           className={cn(
             'fixed inset-x-0 bottom-0 z-50 mx-auto flex max-h-[92dvh] w-full max-w-[540px] flex-col rounded-t-[26px] shadow-2xl outline-none',
             isForest
-              ? 'theme-twoguys border-t border-[#F6EFE4]/14 bg-[#193F32] text-[#F6EFE4]'
+              ? 'theme-twoguys border-t border-[var(--stage-text,#F6EFE4)]/15 bg-[var(--stage-bg,#193F32)] text-[var(--stage-text,#F6EFE4)]'
               : isCream
               ? 'theme-joeburger bg-[#FEFBF8] text-[#1A0E0C]'
               : 'bg-white text-[#141413]'
@@ -135,7 +147,7 @@ export function BottomSheet({
           <div
             className={cn(
               'mx-auto mt-2.5 mb-1 h-1 w-10 shrink-0 rounded-full',
-              isForest ? 'bg-[#F6EFE4]/25' : 'bg-[#D8D5CE]'
+              isForest ? 'bg-[var(--stage-text,#F6EFE4)]/25' : 'bg-[#D8D5CE]'
             )}
           />
 
@@ -144,7 +156,7 @@ export function BottomSheet({
               className={cn(
                 'flex items-center justify-between border-b px-4 py-3',
                 isForest
-                  ? 'border-[#F6EFE4]/12'
+                  ? 'border-[var(--stage-text,#F6EFE4)]/14'
                   : isCream
                   ? 'border-[#EAE3DE]'
                   : 'border-[#ECEAE4]'
@@ -153,7 +165,11 @@ export function BottomSheet({
               <Drawer.Title
                 className={cn(
                   'text-base font-bold',
-                  isForest ? 'text-[#F6EFE4]' : isCream ? 'text-[#1A0E0C]' : 'text-[#141413]'
+                  isForest
+                    ? 'text-[var(--stage-text,#F6EFE4)]'
+                    : isCream
+                    ? 'text-[#1A0E0C]'
+                    : 'text-[#141413]'
                 )}
               >
                 {title}
@@ -165,7 +181,7 @@ export function BottomSheet({
                   className={cn(
                     'grid h-9 w-9 place-items-center rounded-full transition-colors',
                     isForest
-                      ? 'bg-[#22503F] text-[#F6EFE4] hover:bg-[#285A48]'
+                      ? 'bg-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)] hover:bg-[var(--stage-card-hover,#285A48)]'
                       : isCream
                       ? 'bg-[#FAF0E8] text-[#6E605B] hover:bg-[#FFE6D2]'
                       : 'bg-[#F6F5F3] text-[#625E58] hover:bg-[#ECEAE4]'
@@ -186,7 +202,7 @@ export function BottomSheet({
               className={cn(
                 'border-t px-4 pt-3 pb-safe',
                 isForest
-                  ? 'border-[#F6EFE4]/12 bg-[#10291F]'
+                  ? 'border-[var(--stage-text,#F6EFE4)]/14 bg-[var(--stage-deep,#10291F)]'
                   : isCream
                   ? 'border-[#EAE3DE] bg-[#FEFBF8]'
                   : 'border-[#ECEAE4] bg-white'
