@@ -2,7 +2,11 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { INITIAL_PLATFORM_CONFIG, INITIAL_STORE } from './seed.mjs';
+import {
+  INITIAL_PLATFORM_CONFIG,
+  INITIAL_STORE,
+  SHOWROOM_SEED_VERSION,
+} from './seed.mjs';
 import {
   hashSecret,
   isTenantExpired,
@@ -74,6 +78,19 @@ function ensureStore() {
         parsed.tenants[slug].data = normalizeTenantData(parsed.tenants[slug].data);
       }
       if (!parsed.ordersByTenant) parsed.ordersByTenant = { jamr: [] };
+      if (Number(parsed.tenants.jamr.data?.settings?.seedVersion || 0) < SHOWROOM_SEED_VERSION) {
+        const existing = parsed.tenants.jamr.data;
+        const upgraded = normalizeTenantData(structuredClone(INITIAL_STORE));
+        if (existing.storeInfo?.logoImage) upgraded.storeInfo.logoImage = existing.storeInfo.logoImage;
+        if (existing.storeInfo?.coverImage) upgraded.storeInfo.coverImage = existing.storeInfo.coverImage;
+        if (existing.storeInfo?.accentColor) upgraded.storeInfo.accentColor = existing.storeInfo.accentColor;
+        if (existing.settings?.theme) upgraded.settings.theme = existing.settings.theme;
+        upgraded.nextOrderSeq = Math.max(110, Number(existing.nextOrderSeq || 110));
+        upgraded.settings.seedVersion = SHOWROOM_SEED_VERSION;
+        parsed.tenants.jamr.data = upgraded;
+        parsed.ordersByTenant.jamr = structuredClone(INITIAL_STORE.orders || []);
+        fs.writeFileSync(DATA_FILE, JSON.stringify(parsed, null, 2), 'utf8');
+      }
       return parsed;
     }
     // Migrate legacy single-store JSON seamlessly

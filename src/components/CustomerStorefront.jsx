@@ -417,7 +417,7 @@ export function CustomerStorefront({
   const deliveryFee = deliveryEstimate.deliveryFee;
   const grandTotal = subtotalAfterDiscount + deliveryFee;
 
-  // Cross-sell items inside Cart (drinks, dips, loaded fries not currently in cart)
+  // Cross-sell items inside Cart (drinks, dips, loaded fries, cookie not currently in cart)
   const crossSellItems = useMemo(() => {
     if (!features.advancedModifiers) return [];
     const inCartIds = new Set(cart.map((c) => c.itemId));
@@ -425,9 +425,9 @@ export function CustomerStorefront({
       (m) =>
         m.available &&
         !inCartIds.has(m.id) &&
-        (m.crossSell || m.categoryId === 'drinks' || m.id === 'loaded-ember-fries')
+        (m.crossSell || ['drinks', 'sauces', 'sides'].includes(m.categoryId))
     );
-    return candidates.slice(0, 5);
+    return candidates.slice(0, 6);
   }, [menu, cart, features.advancedModifiers]);
 
   // Auto-apply initial ?promo=CODE once cart has subtotal

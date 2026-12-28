@@ -733,6 +733,12 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
           customImage ||
           (categoryId === 'burgers'
             ? '/images/jamr-classic.jpg'
+            : categoryId === 'chicken'
+            ? '/images/jamr-chicken.jpg'
+            : categoryId === 'boxes'
+            ? '/images/jamr-box.jpg'
+            : categoryId === 'sauces'
+            ? '/images/jamr-signature-dip.jpg'
             : categoryId === 'drinks'
             ? '/images/jamr-mojito.jpg'
             : '/images/jamr-fries.jpg'),

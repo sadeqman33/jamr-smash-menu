@@ -1,5 +1,9 @@
 import { neon } from '@neondatabase/serverless';
-import { INITIAL_PLATFORM_CONFIG, INITIAL_STORE } from '../server/seed.mjs';
+import {
+  INITIAL_PLATFORM_CONFIG,
+  INITIAL_STORE,
+  SHOWROOM_SEED_VERSION,
+} from '../server/seed.mjs';
 import {
   hashSecret,
   isTenantExpired,
@@ -137,8 +141,8 @@ async function ensureNeonSchema(sql) {
     `;
   }
 
-  // Seed or migrate 'jamr' flagship demo tenant seamlessly without losing any legacy jamr_state data
-  const jamrRows = await sql`SELECT slug FROM maazab_tenants WHERE slug = 'jamr' LIMIT 1`;
+  // Seed or migrate 'jamr' flagship demo tenant seamlessly to the latest Showroom Edition (seedVersion: 2)
+  const jamrRows = await sql`SELECT slug, data FROM maazab_tenants WHERE slug = 'jamr' LIMIT 1`;
   if (!jamrRows.length) {
     let legacy = null;
     try {
@@ -148,7 +152,13 @@ async function ensureNeonSchema(sql) {
       // jamr_state table may not exist on fresh DB
     }
 
-    const jamrData = mergeLegacyJamrIntoFresh(legacy);
+    const jamrData = normalizeTenantData(structuredClone(INITIAL_STORE));
+    if (legacy?.storeInfo?.logoImage) jamrData.storeInfo.logoImage = legacy.storeInfo.logoImage;
+    if (legacy?.storeInfo?.coverImage) jamrData.storeInfo.coverImage = legacy.storeInfo.coverImage;
+    if (legacy?.storeInfo?.accentColor) jamrData.storeInfo.accentColor = legacy.storeInfo.accentColor;
+    if (legacy?.settings?.theme) jamrData.settings.theme = legacy.settings.theme;
+    jamrData.settings.seedVersion = SHOWROOM_SEED_VERSION;
+
     const pinHash = hashSecret(process.env.ADMIN_PASSWORD || '2026');
     await sql`
       INSERT INTO maazab_tenants (slug, custom_domain, plan, billing_cycle, status, expires_at, admin_pin_hash, data, updated_at)
@@ -156,8 +166,7 @@ async function ensureNeonSchema(sql) {
       ON CONFLICT (slug) DO NOTHING
     `;
 
-    const legacyOrders = Array.isArray(legacy?.orders) ? legacy.orders : INITIAL_STORE.orders || [];
-    for (const o of legacyOrders) {
+    for (const o of INITIAL_STORE.orders || []) {
       const id = `jamr::${o.code}`;
       await sql`
         INSERT INTO maazab_orders (id, tenant_slug, code, request_id, customer_phone, status, total, data, created_at, updated_at)
@@ -174,6 +183,47 @@ async function ensureNeonSchema(sql) {
           ${o.updatedAt || new Date().toISOString()}::timestamptz
         )
         ON CONFLICT (id) DO NOTHING
+      `;
+    }
+  } else if (Number(jamrRows[0].data?.settings?.seedVersion || 0) < SHOWROOM_SEED_VERSION) {
+    // One-time automatic upgrade of existing 'jamr' Neon row to the 6-category, 23-item, 9-order Showroom Edition
+    const existing = jamrRows[0].data || {};
+    const upgraded = normalizeTenantData(structuredClone(INITIAL_STORE));
+    if (existing.storeInfo?.logoImage) upgraded.storeInfo.logoImage = existing.storeInfo.logoImage;
+    if (existing.storeInfo?.coverImage) upgraded.storeInfo.coverImage = existing.storeInfo.coverImage;
+    if (existing.storeInfo?.accentColor) upgraded.storeInfo.accentColor = existing.storeInfo.accentColor;
+    if (existing.settings?.theme) upgraded.settings.theme = existing.settings.theme;
+    upgraded.nextOrderSeq = Math.max(110, Number(existing.nextOrderSeq || 110));
+    upgraded.settings.seedVersion = SHOWROOM_SEED_VERSION;
+
+    await sql`
+      UPDATE maazab_tenants
+      SET data = ${JSON.stringify(upgraded)}::jsonb, updated_at = NOW()
+      WHERE slug = 'jamr'
+    `;
+
+    for (const o of INITIAL_STORE.orders || []) {
+      const id = `jamr::${o.code}`;
+      await sql`
+        INSERT INTO maazab_orders (id, tenant_slug, code, request_id, customer_phone, status, total, data, created_at, updated_at)
+        VALUES (
+          ${id},
+          'jamr',
+          ${o.code},
+          ${o.requestId || null},
+          ${String(o.customerPhone || '')},
+          ${o.status || 'new'},
+          ${Math.round(Number(o.total || 0))},
+          ${JSON.stringify(o)}::jsonb,
+          ${o.createdAt || new Date().toISOString()}::timestamptz,
+          ${o.updatedAt || new Date().toISOString()}::timestamptz
+        )
+        ON CONFLICT (id) DO UPDATE
+          SET status = EXCLUDED.status,
+              total = EXCLUDED.total,
+              data = EXCLUDED.data,
+              created_at = EXCLUDED.created_at,
+              updated_at = EXCLUDED.updated_at
       `;
     }
   }
