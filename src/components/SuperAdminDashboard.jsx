@@ -376,6 +376,7 @@ export function SuperAdminDashboard({ onGoLanding, onOpenTenantStore, onOpenTena
               onChange={(e) => setNewTenant({ ...newTenant, theme: e.target.value })}
               className="h-10 rounded-xl border border-[#E7E4DE] bg-white px-3 text-xs font-bold outline-none"
             >
+              <option value="stage">ثيم: المجسّم الحي (3D Stage)</option>
               <option value="clean">ثيم: العصري النظيف</option>
               <option value="joeburger">ثيم: ستايل جو برجر</option>
               <option value="twoguys">ثيم: ستايل 2Guys</option>

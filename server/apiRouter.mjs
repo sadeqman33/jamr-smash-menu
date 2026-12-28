@@ -1085,6 +1085,21 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         ? body.categoryId
         : tenantData.categories[0]?.id || 'burgers';
       const customImage = isSafeImageRef(body.image, 600_000) ? body.image.trim() : null;
+      const customCutout = isSafeImageRef(body.cutoutImage, 600_000) ? body.cutoutImage.trim() : null;
+      const defaultStem =
+        categoryId === 'burgers'
+          ? 'jamr-classic'
+          : categoryId === 'chicken'
+          ? 'jamr-chicken'
+          : categoryId === 'boxes'
+          ? 'jamr-box'
+          : categoryId === 'sauces'
+          ? 'jamr-signature-dip'
+          : categoryId === 'drinks'
+          ? 'jamr-mojito'
+          : 'jamr-fries';
+      const isAlphaImage = (src) =>
+        /^data:image\/(webp|png)/i.test(src || '') || /\.(webp|png)(\?|$)/i.test(src || '');
       const removals = Array.isArray(body.removableIngredients)
         ? body.removableIngredients.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 8)
         : [];
@@ -1095,19 +1110,10 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         nameEn: String(body.nameEn || '').trim() || 'Special',
         description: String(body.description || '').trim() || 'محضّر طازجاً يومياً',
         price: Math.round(price),
-        image:
-          customImage ||
-          (categoryId === 'burgers'
-            ? '/images/jamr-classic.jpg'
-            : categoryId === 'chicken'
-            ? '/images/jamr-chicken.jpg'
-            : categoryId === 'boxes'
-            ? '/images/jamr-box.jpg'
-            : categoryId === 'sauces'
-            ? '/images/jamr-signature-dip.jpg'
-            : categoryId === 'drinks'
-            ? '/images/jamr-mojito.jpg'
-            : '/images/jamr-fries.jpg'),
+        image: customImage || `/images/${defaultStem}.jpg`,
+        cutoutImage:
+          customCutout ||
+          (customImage ? (isAlphaImage(customImage) ? customImage : '') : `/images/cutouts/${defaultStem}.webp`),
         badge: String(body.badge || '').trim() || 'جديد',
         featured: Boolean(body.featured),
         available: true,
@@ -1140,6 +1146,21 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
           return sendJson(req, res, 400, { error: 'صورة الصنف غير صالحة أو حجمها كبير جداً' });
         }
         item.image = body.image.trim();
+        if (body.cutoutImage === undefined) {
+          item.cutoutImage =
+            /^data:image\/(webp|png)/i.test(item.image) || /\.(webp|png)(\?|$)/i.test(item.image)
+              ? item.image
+              : '';
+        }
+      }
+      if (body.cutoutImage !== undefined) {
+        if (body.cutoutImage === '') {
+          item.cutoutImage = '';
+        } else if (!isSafeImageRef(body.cutoutImage, 600_000)) {
+          return sendJson(req, res, 400, { error: 'صورة المجسّم غير صالحة أو حجمها كبير جداً' });
+        } else {
+          item.cutoutImage = body.cutoutImage.trim();
+        }
       }
       await adapter.saveTenantData(slug, tenantData);
       onBroadcast(slug, 'menu:updated', { menu: tenantData.menu });

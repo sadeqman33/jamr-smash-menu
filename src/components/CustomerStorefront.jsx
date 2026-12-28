@@ -116,14 +116,15 @@ export function CustomerStorefront({
   const features = tenantMeta?.features || {};
   const isSuspendedOrExpired = Boolean(tenantMeta?.isExpired);
 
-  const chosenTheme = ['clean', 'joeburger', 'twoguys'].includes(previewTheme)
+  const chosenTheme = ['clean', 'joeburger', 'twoguys', 'stage'].includes(previewTheme)
     ? previewTheme
-    : ['clean', 'joeburger', 'twoguys'].includes(settings?.theme)
+    : ['clean', 'joeburger', 'twoguys', 'stage'].includes(settings?.theme)
     ? settings.theme
     : 'clean';
 
   const isJoe = chosenTheme === 'joeburger';
-  const isTwoGuys = chosenTheme === 'twoguys';
+  const isStage = chosenTheme === 'stage';
+  const isTwoGuys = chosenTheme === 'twoguys' || isStage;
   const sheetTone = isTwoGuys ? 'forest' : isJoe ? 'cream' : 'light';
 
   const customBrandHex =
@@ -198,6 +199,8 @@ export function CustomerStorefront({
   const [loyaltyStatus, setLoyaltyStatus] = useState(null);
 
   const deepLinkHandledRef = useRef(false);
+  const [stageSpotlightIdx, setStageSpotlightIdx] = useState(0);
+  const stageTouchStartXRef = useRef(null);
 
   // Persist customer checkout fields smoothly
   useEffect(() => {
@@ -284,6 +287,45 @@ export function CustomerStorefront({
     const featured = menu.filter((m) => m.featured && m.available);
     return featured.length >= 2 ? featured : menu.filter((m) => m.available).slice(0, 4);
   }, [menu]);
+
+  const stageSpotlightItems = useMemo(() => {
+    const preferredIds = ['jamr-monster', 'smoky-truffle', 'jamr-ad-box'];
+    const picked = [];
+    for (const pid of preferredIds) {
+      const found = menu.find((m) => m.id === pid && m.available);
+      if (found) picked.push(found);
+    }
+    for (const cand of popularMenu) {
+      if (picked.length >= 3) break;
+      if (!picked.some((p) => p.id === cand.id)) picked.push(cand);
+    }
+    if (!picked.length && menu.length) picked.push(menu[0]);
+    return picked.slice(0, 3);
+  }, [menu, popularMenu]);
+
+  const stageFriesCutout = useMemo(() => {
+    const found =
+      menu.find((m) => m.id === 'loaded-ember-fries' && m.available) ||
+      menu.find((m) => m.categoryId === 'sides' && m.available);
+    return found?.cutoutImage || '/images/cutouts/jamr-fries.webp';
+  }, [menu]);
+
+  const stageDrinkCutout = useMemo(() => {
+    const found =
+      menu.find((m) => m.id === 'cola-ice' && m.available) ||
+      menu.find((m) => m.id === 'pomegranate-mojito' && m.available) ||
+      menu.find((m) => m.categoryId === 'drinks' && m.available);
+    return found?.cutoutImage || '/images/cutouts/jamr-cola-ice.webp';
+  }, [menu]);
+
+  function getStageVisual(item) {
+    const src = item?.cutoutImage || item?.image || '';
+    const isCutout =
+      Boolean(item?.cutoutImage) ||
+      /^data:image\/(webp|png)/i.test(src) ||
+      /\.(webp|png)(\?|$)/i.test(src);
+    return { src, isCutout };
+  }
 
   const groupedSections = useMemo(() => {
     if (activeCategory !== 'all') {
@@ -775,6 +817,7 @@ export function CustomerStorefront({
         </button>
         <div className="flex items-center gap-1">
           {[
+            { id: 'stage', label: 'مجسّم 3D' },
             { id: 'clean', label: 'نظيف' },
             { id: 'joeburger', label: 'جو برجر' },
             { id: 'twoguys', label: '2Guys' },
@@ -2065,9 +2108,518 @@ export function CustomerStorefront({
     );
   };
 
+  // =========================================================================
+  // THEME 4: 3D LIVE STAGE (Frameless Alpha Cutouts + Dual Contact Shadows)
+  // =========================================================================
+  const renderStageTheme = () => {
+    const activeHero =
+      stageSpotlightItems[stageSpotlightIdx % Math.max(1, stageSpotlightItems.length)] ||
+      menu[0];
+    const heroVis = getStageVisual(activeHero);
+
+    const handleStageSwipeStart = (e) => {
+      stageTouchStartXRef.current = e.touches?.[0]?.clientX ?? null;
+    };
+    const handleStageSwipeEnd = (e) => {
+      if (stageTouchStartXRef.current === null || stageSpotlightItems.length < 2) return;
+      const endX = e.changedTouches?.[0]?.clientX;
+      if (typeof endX !== 'number') return;
+      const dx = endX - stageTouchStartXRef.current;
+      stageTouchStartXRef.current = null;
+      if (Math.abs(dx) < 36) return;
+      setStageSpotlightIdx((prev) =>
+        dx > 0
+          ? (prev + 1) % stageSpotlightItems.length
+          : (prev - 1 + stageSpotlightItems.length) % stageSpotlightItems.length
+      );
+    };
+
+    const triggerQuickAdd = (e, item) => {
+      e.stopPropagation();
+      try {
+        navigator.vibrate?.(15);
+      } catch {
+        // ignore unsupported vibration
+      }
+      addToCart(item, [], 1);
+      toast.success(`تمت إضافة ${item.nameAr}`);
+    };
+
+    return (
+      <div
+        style={{ '--brand-accent': themeAccent }}
+        className="theme-stage min-h-dvh overflow-x-hidden bg-[#193F32] pb-28 text-[#F6EFE4]"
+      >
+        {renderPreviewBar()}
+        {renderExpiredBanner()}
+        <div className="mx-auto w-full max-w-[480px] px-4">
+          {/* Minimal Non-Sticky Top Bar (NO public Admin button!) */}
+          <header className="flex items-center justify-between gap-2 pt-4 pb-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-[#F6EFE4]/20 bg-[#10291F]">
+                <img
+                  src={storeInfo.logoImage}
+                  alt={storeInfo.nameEn}
+                  className="h-full w-full object-cover"
+                />
+              </div>
+              <div className="min-w-0 leading-none">
+                <div className="truncate text-[19px] font-bold tracking-tight text-[#F6EFE4]">
+                  {storeInfo.nameAr}
+                </div>
+                <div className="mt-1 truncate font-mono text-[10.5px] font-bold tracking-[0.16em] text-[var(--brand-accent)] uppercase">
+                  {storeInfo.nameEn}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/55 px-2.5 py-1.5 text-[10.5px] font-medium text-[#F6EFE4]/85">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]" />
+                <span className="max-w-[96px] truncate sm:max-w-[140px]">
+                  {storeInfo.addressShort}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setTrackerOpen(true)}
+                aria-label="تتبع الطلب"
+                className="grid h-9 w-9 place-items-center rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/60 text-[#F6EFE4] transition-colors hover:bg-[#22503F]"
+              >
+                <Receipt size={16} weight="bold" />
+              </button>
+              <a
+                href={`tel:${storeInfo.phonePrimary}`}
+                aria-label="اتصال"
+                className="grid h-9 w-9 place-items-center rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/60 text-[#F6EFE4] transition-colors hover:bg-[#22503F]"
+              >
+                <Phone size={16} weight="bold" />
+              </a>
+            </div>
+          </header>
+
+          {/* ==================== HERO SPOTLIGHT STAGE ==================== */}
+          {activeHero && (
+            <section
+              onTouchStart={handleStageSwipeStart}
+              onTouchEnd={handleStageSwipeEnd}
+              className="relative overflow-hidden rounded-[32px] border border-[#F6EFE4]/12 bg-gradient-to-b from-[#235644] via-[#193F32] to-[#10291F] px-4 pt-4 pb-5 text-center shadow-[0_20px_42px_rgba(6,20,14,0.45)]"
+            >
+              {/* Soft Studio Radial Stage Rim Light */}
+              <div
+                className="pointer-events-none absolute inset-x-0 top-6 mx-auto h-56 w-56 rounded-full"
+                style={{
+                  background:
+                    'radial-gradient(circle, rgba(246,239,228,0.14) 0%, rgba(230,98,77,0.08) 42%, transparent 72%)',
+                }}
+              />
+
+              <div className="relative z-10 flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#10291F]/65 px-3 py-1 font-bold text-[#F6EFE4] ring-1 ring-[#F6EFE4]/12">
+                  <Flame size={13} weight="fill" className="text-[var(--brand-accent)]" />
+                  <span>
+                    {settings.isOpen && !isSuspendedOrExpired ? 'مفتوح الآن' : 'مغلق'} · {storeInfo.hoursText}
+                  </span>
+                </span>
+                {activeHero.badge && (
+                  <span className="rounded-full bg-[var(--brand-accent)] px-2.5 py-1 text-[10.5px] font-extrabold text-[#F6EFE4]">
+                    {activeHero.badge}
+                  </span>
+                )}
+              </div>
+
+              {/* Giant Frameless 3D Hero Dish Seated on Dual Contact Shadow */}
+              <button
+                type="button"
+                onClick={() => activeHero.available && openCustomizeSheet(activeHero)}
+                className="group relative mx-auto mt-2 flex h-[212px] w-[236px] flex-col items-center justify-end sm:h-[238px] sm:w-[260px]"
+                aria-label={`تخصيص وطلب ${activeHero.nameAr}`}
+              >
+                {/* Ground Contact Shadow */}
+                <span className="pointer-events-none absolute bottom-2 left-1/2 h-4 w-[66%] -translate-x-1/2 rounded-full bg-black/70 blur-[8px] transition-all duration-300 group-hover:scale-x-75 group-hover:opacity-45 group-active:scale-x-70" />
+
+                {heroVis.isCutout ? (
+                  <img
+                    key={activeHero.id}
+                    src={heroVis.src}
+                    alt={activeHero.nameAr}
+                    className="stage-drop-in stage-cutout-shadow pointer-events-none relative z-10 h-[204px] w-[204px] select-none object-contain object-bottom transition-transform duration-300 ease-out group-hover:-translate-y-2 group-hover:scale-[1.05] group-active:-translate-y-2.5 sm:h-[228px] sm:w-[228px]"
+                  />
+                ) : (
+                  <div
+                    key={activeHero.id}
+                    className="stage-drop-in relative z-10 h-[176px] w-[176px] overflow-hidden rounded-3xl shadow-[0_18px_28px_rgba(0,0,0,0.5)] ring-1 ring-[#F6EFE4]/15"
+                  >
+                    <img
+                      src={heroVis.src}
+                      alt={activeHero.nameAr}
+                      className="h-full w-full object-cover"
+                    />
+                  </div>
+                )}
+              </button>
+
+              <div className="relative z-10 mt-1">
+                <h1 className="m-0 text-[22px] font-extrabold leading-tight tracking-tight text-[#F6EFE4] sm:text-[25px]">
+                  {activeHero.nameAr}
+                </h1>
+                <p className="mx-auto mt-1 m-0 max-w-[320px] line-clamp-1 text-xs text-[#F6EFE4]/68">
+                  {activeHero.description}
+                </p>
+
+                {/* 3-Spotlight Switcher Pills */}
+                {stageSpotlightItems.length > 1 && (
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+                    {stageSpotlightItems.map((sp, i) => {
+                      const active = sp.id === activeHero.id;
+                      const shortTitle = sp.nameAr.split(' ').slice(0, 2).join(' ');
+                      return (
+                        <button
+                          key={sp.id}
+                          type="button"
+                          onClick={() => setStageSpotlightIdx(i)}
+                          className={cn(
+                            'h-8 rounded-full px-3 text-[11px] font-bold transition-all',
+                            active
+                              ? 'bg-[#F6EFE4] text-[#193F32] shadow-xs'
+                              : 'border border-[#F6EFE4]/18 bg-[#10291F]/55 text-[#F6EFE4]/78 hover:border-[#F6EFE4]/40'
+                          )}
+                        >
+                          {shortTitle}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Single Crystal-Clear Primary CTA */}
+                <button
+                  type="button"
+                  disabled={!activeHero.available || isSuspendedOrExpired}
+                  onClick={() => openCustomizeSheet(activeHero)}
+                  className="mt-3.5 inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[var(--brand-accent)] px-6 text-sm font-extrabold text-[#F6EFE4] shadow-[0_12px_24px_rgba(230,98,77,0.34)] transition-transform active:scale-98 disabled:opacity-50"
+                >
+                  <span>اطلبه هسه</span>
+                  <span className="tabular">· {formatIQD(activeHero.price)}</span>
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Sticky Forest Category Pill Bar */}
+          <nav
+            id="stage-menu"
+            aria-label="أقسام المنيو"
+            className="sticky top-0 z-30 -mx-4 mt-3 bg-[#193F32]/95 px-4 py-3 backdrop-blur-md"
+          >
+            <div className="no-scrollbar flex items-center gap-2 overflow-x-auto">
+              {[
+                { id: 'all', label: `الكل (${menu.length})` },
+                ...categories.map((c) => ({ id: c.id, label: c.nameAr })),
+              ].map((tab) => {
+                const active = activeCategory === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveCategory(tab.id)}
+                    className={cn(
+                      'h-10 shrink-0 rounded-full px-4 text-[13px] font-semibold whitespace-nowrap transition-colors',
+                      active
+                        ? 'bg-[#F6EFE4] font-bold text-[#193F32] shadow-xs'
+                        : 'border border-[#F6EFE4]/15 bg-transparent text-[#F6EFE4]/80 hover:border-[#F6EFE4]/35'
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+
+          {/* ==================== 2-COLUMN OUT-OF-BOUNDS 3D PEDESTAL CARDS ==================== */}
+          <div className="space-y-8 pt-2">
+            {groupedSections.map((sec) => (
+              <section key={sec.id}>
+                <div className="mb-1 flex items-baseline justify-between">
+                  <h2 className="m-0 text-[24px] font-extrabold tracking-tight text-[#F6EFE4]">
+                    {sec.nameAr}
+                  </h2>
+                  <span className="ltr-num font-mono text-[11px] font-bold tracking-[0.12em] text-[var(--brand-accent)] uppercase">
+                    {sec.items.length} {sec.items.length === 1 ? 'ITEM' : 'ITEMS'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-3.5 gap-y-16 pt-14">
+                  {sec.items.map((item, idx) => {
+                    const qty = qtyByItem[item.id] || 0;
+                    const vis = getStageVisual(item);
+                    const isOddTail = sec.items.length % 2 === 1 && idx === sec.items.length - 1;
+
+                    if (isOddTail) {
+                      return (
+                        <article
+                          key={item.id}
+                          onClick={() => item.available && openCustomizeSheet(item)}
+                          className={cn(
+                            'group relative col-span-2 -mt-4 flex cursor-pointer items-center justify-between gap-3 overflow-visible rounded-[26px] border border-[#F6EFE4]/12 bg-[#22503F] px-3.5 py-3 transition-colors hover:bg-[#275A47]',
+                            !item.available && 'cursor-not-allowed opacity-45'
+                          )}
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            {/* Out-of-Bounds Frameless 3D Cutout */}
+                            <div className="relative -mt-8 flex h-[112px] w-[112px] shrink-0 items-end justify-center overflow-visible">
+                              <span
+                                className="pointer-events-none absolute inset-0 rounded-full"
+                                style={{
+                                  background:
+                                    'radial-gradient(circle at 50% 58%, rgba(246,239,228,0.11) 0%, transparent 70%)',
+                                }}
+                              />
+                              <span className="pointer-events-none absolute bottom-1 left-1/2 h-3 w-[68%] -translate-x-1/2 rounded-full bg-black/65 blur-[6px] transition-all duration-300 group-hover:scale-x-75 group-hover:opacity-40 group-active:scale-x-70 group-active:opacity-35" />
+                              {vis.isCutout ? (
+                                <img
+                                  src={vis.src}
+                                  alt={item.nameAr}
+                                  loading="lazy"
+                                  className="stage-cutout-shadow pointer-events-none relative z-10 h-[112px] w-[112px] select-none object-contain object-bottom transition-transform duration-300 ease-out group-hover:-translate-y-2 group-hover:scale-[1.06] group-active:-translate-y-2.5 group-active:scale-[1.07]"
+                                />
+                              ) : (
+                                <div className="relative z-10 h-[92px] w-[92px] overflow-hidden rounded-2xl shadow-[0_14px_20px_rgba(0,0,0,0.45)] ring-1 ring-[#F6EFE4]/15 transition-transform duration-300 group-hover:-translate-y-1.5">
+                                  <img
+                                    src={vis.src}
+                                    alt={item.nameAr}
+                                    loading="lazy"
+                                    className="h-full w-full object-cover"
+                                  />
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="min-w-0">
+                              <h3 className="m-0 line-clamp-1 text-[15.5px] font-extrabold text-[#F6EFE4]">
+                                {item.nameAr}
+                              </h3>
+                              <div className="mt-1 flex items-baseline gap-2">
+                                <span className="tabular text-[14.5px] font-extrabold text-[#F6EFE4]">
+                                  {formatIQD(item.price)}
+                                </span>
+                                {item.originalPrice && (
+                                  <span className="tabular text-[11px] text-[#F6EFE4]/45 line-through">
+                                    {formatIQD(item.originalPrice)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {item.available && !isSuspendedOrExpired && (
+                            <button
+                              type="button"
+                              aria-label={`إضافة ${item.nameAr}`}
+                              onClick={(e) => triggerQuickAdd(e, item)}
+                              className={cn(
+                                'grid h-10 min-w-[40px] shrink-0 place-items-center rounded-full px-2.5 shadow-md transition-transform active:scale-90',
+                                qty > 0
+                                  ? 'bg-[#F6EFE4] font-mono text-xs font-extrabold text-[#193F32]'
+                                  : 'bg-[var(--brand-accent)] text-[#F6EFE4]'
+                              )}
+                            >
+                              {qty > 0 ? qty : <Plus size={18} weight="bold" />}
+                            </button>
+                          )}
+                        </article>
+                      );
+                    }
+
+                    return (
+                      <article
+                        key={item.id}
+                        onClick={() => item.available && openCustomizeSheet(item)}
+                        className={cn(
+                          'group relative flex cursor-pointer flex-col justify-between overflow-visible rounded-[26px] border border-[#F6EFE4]/12 bg-[#22503F] px-3 pt-1 pb-3.5 transition-colors hover:bg-[#275A47]',
+                          !item.available && 'cursor-not-allowed opacity-45'
+                        )}
+                      >
+                        {/* Out-of-Bounds Frameless 3D Dish with Dual Contact Shadow + Pick-Up Physics */}
+                        <div className="relative mx-auto -mt-14 mb-2 flex h-[132px] w-[132px] shrink-0 items-end justify-center overflow-visible sm:h-[146px] sm:w-[146px]">
+                          {/* Subtle Warm Studio Rim Glow */}
+                          <span
+                            className="pointer-events-none absolute inset-2 rounded-full"
+                            style={{
+                              background:
+                                'radial-gradient(circle at 50% 60%, rgba(246,239,228,0.12) 0%, rgba(230,98,77,0.05) 45%, transparent 74%)',
+                            }}
+                          />
+                          {/* Ground Contact Shadow (shrinks & softens on Pick-Up) */}
+                          <span className="pointer-events-none absolute bottom-1 left-1/2 h-3.5 w-[68%] -translate-x-1/2 rounded-full bg-black/65 blur-[6px] transition-all duration-300 ease-out group-hover:scale-x-75 group-hover:opacity-40 group-active:scale-x-70 group-active:opacity-30" />
+
+                          {vis.isCutout ? (
+                            <img
+                              src={vis.src}
+                              alt={item.nameAr}
+                              loading="lazy"
+                              className="stage-cutout-shadow pointer-events-none relative z-10 h-[130px] w-[130px] select-none object-contain object-bottom transition-transform duration-300 ease-out group-hover:-translate-y-2 group-hover:scale-[1.06] group-active:-translate-y-2.5 group-active:scale-[1.07] sm:h-[144px] sm:w-[144px]"
+                            />
+                          ) : (
+                            <div className="relative z-10 mb-1 h-[108px] w-[108px] overflow-hidden rounded-2xl shadow-[0_16px_22px_rgba(0,0,0,0.48)] ring-1 ring-[#F6EFE4]/15 transition-transform duration-300 ease-out group-hover:-translate-y-2 group-hover:scale-[1.04]">
+                              <img
+                                src={vis.src}
+                                alt={item.nameAr}
+                                loading="lazy"
+                                className="h-full w-full object-cover"
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Ultra-Clean 2-Line Body: Dish Title + Price & Big + Button */}
+                        <div className="min-w-0">
+                          <h3 className="m-0 line-clamp-1 text-[14.5px] font-extrabold leading-snug text-[#F6EFE4]">
+                            {item.nameAr}
+                          </h3>
+                        </div>
+
+                        <div className="mt-2.5 flex items-center justify-between gap-1.5">
+                          <div className="min-w-0">
+                            <div className="tabular truncate text-[13.5px] font-extrabold text-[#F6EFE4]">
+                              {formatIQD(item.price)}
+                            </div>
+                            {item.originalPrice && (
+                              <div className="tabular text-[10.5px] text-[#F6EFE4]/45 line-through">
+                                {formatIQD(item.originalPrice)}
+                              </div>
+                            )}
+                          </div>
+
+                          {item.available && !isSuspendedOrExpired && (
+                            <button
+                              type="button"
+                              aria-label={`إضافة ${item.nameAr}`}
+                              onClick={(e) => triggerQuickAdd(e, item)}
+                              className={cn(
+                                'grid h-9 min-w-[38px] shrink-0 place-items-center rounded-full px-2 shadow-sm transition-transform active:scale-90',
+                                qty > 0
+                                  ? 'bg-[#F6EFE4] font-mono text-xs font-extrabold text-[#193F32]'
+                                  : 'bg-[var(--brand-accent)] text-[#F6EFE4]'
+                              )}
+                            >
+                              {qty > 0 ? qty : <Plus size={18} weight="bold" />}
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            ))}
+          </div>
+
+          {/* Forest Contact & Location Footer Card */}
+          <footer id="store-footer" className="mt-9 rounded-[26px] border border-[#F6EFE4]/12 bg-[#10291F] p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold text-[#F6EFE4]">{storeInfo.addressAr}</div>
+                <div className="mt-1 flex items-center gap-2 text-xs text-[#F6EFE4]/65">
+                  <Clock size={14} />
+                  <span>يومياً {storeInfo.hoursText}</span>
+                  <span>·</span>
+                  <span className="ltr-num font-mono">{storeInfo.phonePrimary}</span>
+                </div>
+              </div>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#22503F] px-2.5 py-1 text-[11px] font-bold text-[#F6EFE4]">
+                <Star size={12} weight="fill" className="text-[var(--brand-accent)]" />
+                {storeInfo.rating}
+              </span>
+            </div>
+
+            <div className="mt-3.5 grid grid-cols-3 gap-2">
+              <a
+                href={storeInfo.mapsUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-[#F6EFE4] text-xs font-bold text-[#193F32]"
+              >
+                <NavigationArrow size={14} weight="fill" />
+                <span>الخريطة</span>
+              </a>
+              <a
+                href={`tel:${storeInfo.phonePrimary}`}
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full border border-[#F6EFE4]/15 bg-[#22503F] text-xs font-bold text-[#F6EFE4]"
+              >
+                <Phone size={14} weight="bold" />
+                <span>اتصال</span>
+              </a>
+              <a
+                href={toWhatsappLink(storeInfo.phonePrimary)}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-[#25B864] text-xs font-bold text-white"
+              >
+                <WhatsappLogo size={15} weight="fill" />
+                <span>واتساب</span>
+              </a>
+            </div>
+          </footer>
+          {renderViralBadge()}
+        </div>
+
+        {/* Floating Frosted-Glass Pill Bottom Cart Bar */}
+        {!cartOpen && (
+          <div className="fixed inset-x-0 bottom-3.5 z-40 mx-auto max-w-[448px] px-4 pb-[env(safe-area-inset-bottom)]">
+            <div className="flex items-center gap-2 rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/86 p-1.5 shadow-[0_14px_32px_rgba(0,0,0,0.45)] backdrop-blur-lg">
+              <button
+                type="button"
+                aria-label="أعلى الصفحة"
+                onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+                className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-[#22503F] text-[#F6EFE4] transition-colors hover:bg-[#285A48]"
+              >
+                <House size={20} weight="bold" />
+              </button>
+
+              <button
+                type="button"
+                onClick={openCartModal}
+                className="flex h-12 flex-1 items-center justify-between rounded-full bg-[var(--brand-accent)] px-4 text-[#F6EFE4] transition-opacity active:opacity-90"
+              >
+                <div className="flex items-center gap-2">
+                  <ShoppingBag size={18} weight="bold" />
+                  <span className="text-sm font-bold">السلة</span>
+                  <span className="ltr-num inline-flex h-6 min-w-[24px] items-center justify-center rounded-full bg-[#F6EFE4] px-1.5 font-mono text-xs font-extrabold text-[#193F32]">
+                    {totalItemCount}
+                  </span>
+                </div>
+                <span className="tabular text-sm font-bold">{formatIQD(grandTotal)}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const isStageUpgradedSize = useMemo(() => {
+    if (!customizingItem) return false;
+    return customizeModGroups.some((grp) => {
+      if (grp.id === 'meal-upgrade') return false;
+      const chosenId = selectedModifiers[grp.id];
+      const opt = (grp.options || []).find((o) => o.id === chosenId);
+      return Boolean(opt && Number(opt.price || 0) > 0);
+    });
+  }, [customizingItem, customizeModGroups, selectedModifiers]);
+
+  const isStageComboMeal = selectedModifiers['meal-upgrade'] === 'combo-meal';
+
   return (
     <>
-      {isTwoGuys ? renderTwoGuysTheme() : isJoe ? renderJoeBurgerTheme() : renderCleanTheme()}
+      {isStage
+        ? renderStageTheme()
+        : isTwoGuys
+        ? renderTwoGuysTheme()
+        : isJoe
+        ? renderJoeBurgerTheme()
+        : renderCleanTheme()}
 
       {/* ==================== VAUL ITEM CUSTOMIZATION BOTTOM SHEET ==================== */}
       <BottomSheet
@@ -2151,31 +2703,139 @@ export function CustomerStorefront({
       >
         {customizingItem && (
           <div className="-mx-4 -mt-4">
-            <div
-              className={cn(
-                'relative h-52 w-full',
-                isTwoGuys ? 'bg-[#10291F]' : 'bg-[#F1EFEA]'
-              )}
-            >
-              <img
-                src={customizingItem.image}
-                alt={customizingItem.nameAr}
-                className="h-full w-full object-cover"
-              />
-              <button
-                type="button"
-                aria-label="إغلاق"
-                onClick={() => setCustomizingItem(null)}
+            {isStage ? (
+              /* Interactive Live 3D Cutout Stage Customizer (Scales on Triple + Pops in Fries & Drink on Combo Meal) */
+              (() => {
+                const custVis = getStageVisual(customizingItem);
+                return (
+                  <div className="relative overflow-hidden bg-gradient-to-b from-[#10291F] via-[#16382B] to-[#193F32] px-4 pt-5 pb-4">
+                    <button
+                      type="button"
+                      aria-label="إغلاق"
+                      onClick={() => setCustomizingItem(null)}
+                      className="absolute top-3 left-3 z-20 grid h-9 w-9 place-items-center rounded-full bg-[#10291F]/90 text-[#F6EFE4] ring-1 ring-[#F6EFE4]/15"
+                    >
+                      <X size={18} weight="bold" />
+                    </button>
+
+                    <div className="flex items-center justify-center gap-1.5 pb-1">
+                      {isStageUpgradedSize && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--brand-accent)] px-2.5 py-0.5 text-[10.5px] font-extrabold text-white shadow-xs">
+                          <Flame size={12} weight="fill" />
+                          <span>حجم مضاعف</span>
+                        </span>
+                      )}
+                      {isStageComboMeal && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#F6EFE4] px-2.5 py-0.5 text-[10.5px] font-extrabold text-[#193F32] shadow-xs">
+                          <span>+ فنكر ومشروب بارد</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="relative mx-auto flex h-[186px] max-w-[330px] items-end justify-center">
+                      {/* Stage Warm Backlight */}
+                      <span
+                        className="pointer-events-none absolute inset-x-0 bottom-4 mx-auto h-40 w-40 rounded-full"
+                        style={{
+                          background:
+                            'radial-gradient(circle, rgba(246,239,228,0.16) 0%, rgba(230,98,77,0.08) 45%, transparent 74%)',
+                        }}
+                      />
+
+                      {/* Combo Sidekick 1: Crispy Fries Cutout (Right side behind burger) */}
+                      <div
+                        data-stage-sidekick="fries"
+                        className={cn(
+                          'pointer-events-none absolute right-2 bottom-2 z-0 flex h-[112px] w-[112px] items-end justify-center transition-all duration-300 ease-out',
+                          isStageComboMeal
+                            ? 'translate-x-0 scale-100 opacity-100'
+                            : 'translate-x-6 scale-75 opacity-0'
+                        )}
+                      >
+                        <span className="absolute bottom-0.5 h-3 w-[68%] rounded-full bg-black/55 blur-[6px]" />
+                        <img
+                          src={stageFriesCutout}
+                          alt="فنكر الوجبة"
+                          className="stage-cutout-shadow relative z-10 h-[108px] w-[108px] object-contain object-bottom"
+                        />
+                      </div>
+
+                      {/* Combo Sidekick 2: Chilled Drink Cutout (Left side behind burger) */}
+                      <div
+                        data-stage-sidekick="drink"
+                        className={cn(
+                          'pointer-events-none absolute left-3 bottom-2 z-0 flex h-[126px] w-[104px] items-end justify-center transition-all duration-300 ease-out',
+                          isStageComboMeal
+                            ? 'translate-x-0 scale-100 opacity-100'
+                            : '-translate-x-6 scale-75 opacity-0'
+                        )}
+                      >
+                        <span className="absolute bottom-0.5 h-3 w-[60%] rounded-full bg-black/55 blur-[6px]" />
+                        <img
+                          src={stageDrinkCutout}
+                          alt="مشروب الوجبة"
+                          className="stage-cutout-shadow relative z-10 h-[122px] w-[100px] object-contain object-bottom"
+                        />
+                      </div>
+
+                      {/* Main Dish Cutout (Scales up smoothly when Triple / Double Fillet selected) */}
+                      <div className="relative z-10 flex h-[168px] w-[168px] items-end justify-center">
+                        <span
+                          className={cn(
+                            'pointer-events-none absolute bottom-1 left-1/2 h-4 -translate-x-1/2 rounded-full bg-black/70 blur-[7px] transition-all duration-300',
+                            isStageUpgradedSize ? 'w-[78%]' : 'w-[66%]'
+                          )}
+                        />
+                        {custVis.isCutout ? (
+                          <img
+                            src={custVis.src}
+                            alt={customizingItem.nameAr}
+                            className={cn(
+                              'stage-cutout-shadow pointer-events-none relative z-10 h-[162px] w-[162px] select-none object-contain object-bottom transition-transform duration-300 ease-out',
+                              isStageUpgradedSize ? '-translate-y-1.5 scale-[1.10]' : 'scale-100'
+                            )}
+                          />
+                        ) : (
+                          <div className="relative z-10 h-[142px] w-[142px] overflow-hidden rounded-2xl shadow-xl ring-1 ring-[#F6EFE4]/15">
+                            <img
+                              src={custVis.src}
+                              alt={customizingItem.nameAr}
+                              className="h-full w-full object-cover"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()
+            ) : (
+              <div
                 className={cn(
-                  'absolute top-3 left-3 grid h-9 w-9 place-items-center rounded-full shadow-sm',
-                  isTwoGuys
-                    ? 'bg-[#10291F]/90 text-[#F6EFE4]'
-                    : 'bg-white/95 text-[#141413]'
+                  'relative h-52 w-full',
+                  isTwoGuys ? 'bg-[#10291F]' : 'bg-[#F1EFEA]'
                 )}
               >
-                <X size={18} weight="bold" />
-              </button>
-            </div>
+                <img
+                  src={customizingItem.image}
+                  alt={customizingItem.nameAr}
+                  className="h-full w-full object-cover"
+                />
+                <button
+                  type="button"
+                  aria-label="إغلاق"
+                  onClick={() => setCustomizingItem(null)}
+                  className={cn(
+                    'absolute top-3 left-3 grid h-9 w-9 place-items-center rounded-full shadow-sm',
+                    isTwoGuys
+                      ? 'bg-[#10291F]/90 text-[#F6EFE4]'
+                      : 'bg-white/95 text-[#141413]'
+                  )}
+                >
+                  <X size={18} weight="bold" />
+                </button>
+              </div>
+            )}
 
             <div className="px-4 pt-4 pb-2 space-y-5">
               <div>

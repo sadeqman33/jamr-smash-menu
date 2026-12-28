@@ -7,7 +7,7 @@ import {
   PLAN_FEATURES,
 } from './seed.mjs';
 
-export const VALID_THEMES = ['clean', 'joeburger', 'twoguys'];
+export const VALID_THEMES = ['clean', 'joeburger', 'twoguys', 'stage'];
 export const VALID_PLANS = ['dhiyafa', 'azeema', 'diwan', 'signature'];
 export const VALID_BILLING_CYCLES = ['monthly', 'annual', 'lifetime'];
 export const VALID_STATUSES = ['new', 'preparing', 'ready', 'completed', 'cancelled'];

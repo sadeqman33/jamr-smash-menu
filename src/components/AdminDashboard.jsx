@@ -77,6 +77,12 @@ const BRAND_SWATCHES = [
 
 const THEME_CARDS = [
   {
+    id: 'stage',
+    title: 'المجسّم الحي (3D Stage)',
+    subtitle: 'بركر مفرّغ بدون إطار بظل مزدوج واقعي ومنصة عرض تفاعلية',
+    badge: 'ثوري ✨',
+  },
+  {
     id: 'clean',
     title: 'العصري النظيف',
     subtitle: 'ستايل Deliveroo / Toters نهاري هادئ ومنظّم',
@@ -97,6 +103,31 @@ const THEME_CARDS = [
 ];
 
 function ThemeMiniPreview({ themeId }) {
+  if (themeId === 'stage') {
+    return (
+      <div className="flex h-[108px] w-full flex-col justify-between overflow-hidden rounded-xl border border-[#22503F] bg-gradient-to-b from-[#235644] via-[#193F32] to-[#10291F] p-2">
+        <div className="flex items-center justify-between">
+          <div className="h-2.5 w-11 rounded-full bg-[#F6EFE4]" />
+          <div className="h-2.5 w-7 rounded-full bg-[#E6624D]" />
+        </div>
+        <div className="relative mx-auto flex flex-col items-center">
+          <div className="h-5 w-7 rounded-t-full rounded-b-md bg-[#D9822B] shadow-[0_6px_8px_rgba(0,0,0,0.55)]" />
+          <div className="-mt-0.5 h-1 w-6 rounded-full bg-black/70 blur-[1px]" />
+        </div>
+        <div className="grid grid-cols-2 gap-1.5 pt-1">
+          <div className="relative rounded-lg bg-[#22503F] p-1.5 pt-2.5">
+            <div className="mx-auto -mt-3.5 h-3.5 w-4 rounded-t-full rounded-b-sm bg-[#E6624D] shadow-[0_4px_5px_rgba(0,0,0,0.5)]" />
+            <div className="mt-1.5 h-1.5 w-8 rounded-full bg-[#F6EFE4]/85" />
+          </div>
+          <div className="relative rounded-lg bg-[#22503F] p-1.5 pt-2.5">
+            <div className="mx-auto -mt-3.5 h-3.5 w-4 rounded-t-full rounded-b-sm bg-[#F5A623] shadow-[0_4px_5px_rgba(0,0,0,0.5)]" />
+            <div className="mt-1.5 h-1.5 w-8 rounded-full bg-[#F6EFE4]/85" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (themeId === 'joeburger') {
     return (
       <div className="h-[108px] w-full overflow-hidden rounded-xl border border-[#EAE3DE] bg-[#FEFBF8] p-2">
@@ -1699,7 +1730,7 @@ export function AdminDashboard({
                       <span>{newItem.image ? 'تغيير صورة الصنف' : 'رفع صورة الصنف'}</span>
                     </Button>
                     <div className="mt-1 text-[11px] text-[#8E8980]">
-                      اختياري — يتم ضغط الصورة تلقائياً (512×512)
+                      يدعم الصور المفرّغة الشفافة (PNG / WebP) لثيم المجسّم الحي مع ضبط القاعدة تلقائياً
                     </div>
                   </div>
                 </div>
@@ -1860,7 +1891,7 @@ export function AdminDashboard({
                 </Button>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 {THEME_CARDS.map((card) => {
                   const isActive = currentTheme === card.id;
                   const isSaving = savingThemeId === card.id;
@@ -2152,7 +2183,7 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-[#625E58]">
                     طريقة تسعير التوصيل
@@ -2329,7 +2360,7 @@ export function AdminDashboard({
                     storeName={storeInfo.nameAr}
                   />
                 ) : (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-[#625E58]">
                         الهدية عند الطلب رقم (N)

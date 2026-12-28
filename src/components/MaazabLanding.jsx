@@ -23,6 +23,14 @@ import { formatIQD, toWhatsappLink } from '../lib/api';
 
 const THEME_SHOWCASE = [
   {
+    id: 'stage',
+    title: 'المجسّم الحي (3D Stage)',
+    subtitle: 'أخضر زمردي فاخر + بركر مفرّغ بدون إطار بظل مزدوج واقعي وتخصيص حي للمجسّم',
+    tag: 'الأقوى بصرياً ✨',
+    bgClass: 'bg-gradient-to-b from-[#235644] via-[#193F32] to-[#10291F] border-[#2A634F] text-[#F6EFE4]',
+    accentDot: '#E6624D',
+  },
+  {
     id: 'clean',
     title: 'العصري النظيف',
     subtitle: 'ستايل Deliveroo وToters النهاري الواضح والسريع للطلب اليومي',
@@ -320,7 +328,7 @@ export function MaazabLanding({
           <div>
             <div className="text-xs font-extrabold text-[#C8281D]">تبديل فوري بضغطة زر</div>
             <h2 className="mt-1 m-0 text-2xl font-black text-[#141413] sm:text-3xl">
-              ٣ ستايلات بمستوى أقوى براندات بغداد — جرّبها لايف
+              ٤ ستايلات بمستوى أقوى براندات بغداد — جرّبها لايف
             </h2>
           </div>
           <span className="text-xs font-semibold text-[#625E58]">
@@ -328,7 +336,7 @@ export function MaazabLanding({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
           {THEME_SHOWCASE.map((th) => (
             <button
               key={th.id}

@@ -375,7 +375,7 @@ export default function App() {
     if (metaTheme) {
       if (loc.view === 'admin') metaTheme.setAttribute('content', '#FFFFFF');
       else if (loc.view === 'pager') metaTheme.setAttribute('content', '#161514');
-      else if (activeTheme === 'twoguys') metaTheme.setAttribute('content', '#193F32');
+      else if (activeTheme === 'twoguys' || activeTheme === 'stage') metaTheme.setAttribute('content', '#193F32');
       else if (activeTheme === 'joeburger') metaTheme.setAttribute('content', '#FEFBF8');
       else metaTheme.setAttribute('content', '#FFFFFF');
     }
