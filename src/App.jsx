@@ -15,7 +15,9 @@ captureAttributionFromUrl();
 function parseLocation() {
   const pathname = decodeURIComponent(window.location.pathname).replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(window.location.search);
-  const previewTheme = params.get('previewTheme') || '';
+  const rawPreviewTheme = params.get('previewTheme') || '';
+  const PREVIEW_THEME_ALIASES = { warm: 'joeburger', boutique: 'twoguys' };
+  const previewTheme = PREVIEW_THEME_ALIASES[rawPreviewTheme] || rawPreviewTheme;
   const stageColor = params.get('stageColor') || '';
   const offerId = params.get('offer') || '';
   const promoCode = params.get('promo') || '';

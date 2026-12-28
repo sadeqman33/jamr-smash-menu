@@ -86,18 +86,18 @@ const THEME_CARDS = [
   {
     id: 'clean',
     title: 'العصري النظيف',
-    subtitle: 'ستايل Deliveroo / Toters نهاري هادئ ومنظّم',
+    subtitle: 'واجهة نهارية هادئة ومنظّمة وسريعة للطلب اليومي',
     badge: 'كلاسيك',
   },
   {
     id: 'joeburger',
-    title: 'ستايل جو برجر',
+    title: 'الكريمي الدافئ',
     subtitle: 'كريمي دافئ + شريط عروض + كاروسيل الأكثر طلباً',
     badge: 'تحويل عالٍ',
   },
   {
     id: 'twoguys',
-    title: 'ستايل 2Guys',
+    title: 'البوتيك الزمردي',
     subtitle: 'أخضر غابات داكن + بطاقات دائرية بارزة + شريط زجاجي',
     badge: 'بوتيك',
   },

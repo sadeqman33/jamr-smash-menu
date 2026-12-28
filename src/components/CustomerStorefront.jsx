@@ -845,17 +845,17 @@ export function CustomerStorefront({
           </button>
           <div className="flex items-center gap-1">
             {[
-              { id: 'stage', label: 'مجسّم 3D' },
-              { id: 'clean', label: 'نظيف' },
-              { id: 'joeburger', label: 'جو برجر' },
-              { id: 'twoguys', label: '2Guys' },
+              { id: 'stage', urlId: 'stage', label: 'مجسّم 3D' },
+              { id: 'clean', urlId: 'clean', label: 'عصري نظيف' },
+              { id: 'joeburger', urlId: 'warm', label: 'كريمي دافئ' },
+              { id: 'twoguys', urlId: 'boutique', label: 'بوتيك زمردي' },
             ].map((th) => (
               <button
                 key={th.id}
                 type="button"
                 onClick={() => {
                   const u = new URL(window.location.href);
-                  u.searchParams.set('previewTheme', th.id);
+                  u.searchParams.set('previewTheme', th.urlId);
                   window.location.href = u.toString();
                 }}
                 className={cn(
@@ -1882,7 +1882,7 @@ export function CustomerStorefront({
 
               <div className="flex flex-wrap items-center gap-2 pt-1.5">
                 <a
-                  href="#twoguys-menu"
+                  href="#boutique-menu"
                   className="inline-flex h-11 items-center gap-2 rounded-full bg-[var(--brand-accent)] px-6 text-sm font-bold text-[#F6EFE4] shadow-md transition-opacity active:opacity-90"
                 >
                   <span>اطلب هسه</span>
@@ -1899,7 +1899,7 @@ export function CustomerStorefront({
 
           {/* Sticky Category Pill Bar */}
           <nav
-            id="twoguys-menu"
+            id="boutique-menu"
             aria-label="أقسام المنيو"
             className="sticky top-0 z-30 -mx-4 mt-3 bg-[#193F32]/95 px-4 py-3 backdrop-blur-md"
           >

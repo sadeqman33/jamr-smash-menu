@@ -378,8 +378,8 @@ export function SuperAdminDashboard({ onGoLanding, onOpenTenantStore, onOpenTena
             >
               <option value="stage">ثيم: المجسّم الحي (3D Stage)</option>
               <option value="clean">ثيم: العصري النظيف</option>
-              <option value="joeburger">ثيم: ستايل جو برجر</option>
-              <option value="twoguys">ثيم: ستايل 2Guys</option>
+              <option value="joeburger">ثيم: الكريمي الدافئ</option>
+              <option value="twoguys">ثيم: البوتيك الزمردي</option>
             </select>
 
             <input
