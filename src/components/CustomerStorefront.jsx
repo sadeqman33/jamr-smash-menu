@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Moped,
   Storefront,
@@ -10,18 +10,21 @@ import {
   Check,
   NavigationArrow,
   WhatsappLogo,
-  ChefHat,
   Car,
   Receipt,
   Clock,
   Timer,
   ArrowLeft,
+  ArrowRight,
   X,
   Flame,
   Fire,
   ShoppingBag,
   House,
   SlidersHorizontal,
+  Tag,
+  Gift,
+  Sparkle,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { BottomSheet, Button, Tabs, TabsList, TabsTrigger } from './ui/primitives';
@@ -29,11 +32,22 @@ import { cn } from '../lib/cn';
 import {
   apiRequest,
   buildWhatsappOrderText,
+  estimateDeliveryClient,
   formatIQD,
   ORDER_STATUS_META,
   PAYMENT_LABELS,
   toWhatsappLink,
 } from '../lib/api';
+import {
+  getStoredAttribution,
+  initPixels,
+  trackAddToCart,
+  trackInitiateCheckout,
+  trackPurchase,
+  trackViewContent,
+} from '../lib/tracking';
+
+const BaghdadLocationPicker = lazy(() => import('./BaghdadLocationPicker'));
 
 const PICKUP_SLOTS = [
   { id: 'asap', label: 'أقرب وقت' },
@@ -47,12 +61,17 @@ const PAYMENT_OPTIONS = [
   { id: 'card', label: 'بطاقة' },
 ];
 
-const BAGHDAD_AREAS = ['المنصور', 'الكرادة', 'الجادرية', 'اليرموك', 'زيونة', 'الأعظمية'];
-const CART_STORAGE_KEY = 'jamr_cart_v1';
+const FALLBACK_AREAS = ['المنصور', 'الكرادة', 'الجادرية', 'اليرموك', 'زيونة', 'الأعظمية'];
+const CUSTOMER_PROFILE_KEY = 'maazab_customer_v1';
 
-function loadSavedCart() {
+function makeUuid() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function loadSavedCart(slug) {
   try {
-    const raw = localStorage.getItem(CART_STORAGE_KEY);
+    const raw = localStorage.getItem(`maazab_cart_${slug}_v2`) || localStorage.getItem('jamr_cart_v1');
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -61,28 +80,50 @@ function loadSavedCart() {
   }
 }
 
+function loadCustomerProfile() {
+  try {
+    const raw = localStorage.getItem(CUSTOMER_PROFILE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
 export function CustomerStorefront({
+  tenantSlug = 'jamr',
+  tenantMeta,
+  platform,
   storeInfo,
   settings,
-  categories,
-  addons,
-  menu,
+  branches = [],
+  categories = [],
+  modifierGroups = [],
+  addons = [],
+  menu = [],
+  baghdadAreas = [],
   trackedOrder,
   onOrderCreated,
   onLookupOrder,
   onClearTrackedOrder,
-  onGoAdmin,
-  activeOrdersCount,
+  onGoLanding,
+  previewTheme = '',
+  initialCheckoutOpen = false,
+  initialOfferId = '',
+  initialPromoCode = '',
 }) {
-  const activeTheme = ['clean', 'joeburger', 'twoguys'].includes(settings?.theme)
+  const features = tenantMeta?.features || {};
+  const isSuspendedOrExpired = Boolean(tenantMeta?.isExpired);
+
+  const chosenTheme = ['clean', 'joeburger', 'twoguys'].includes(previewTheme)
+    ? previewTheme
+    : ['clean', 'joeburger', 'twoguys'].includes(settings?.theme)
     ? settings.theme
     : 'clean';
 
-  const isJoe = activeTheme === 'joeburger';
-  const isTwoGuys = activeTheme === 'twoguys';
+  const isJoe = chosenTheme === 'joeburger';
+  const isTwoGuys = chosenTheme === 'twoguys';
   const sheetTone = isTwoGuys ? 'forest' : isJoe ? 'cream' : 'light';
 
-  // Use custom brand color if admin changed it from JAMR's default; otherwise use each theme's authentic accent
   const customBrandHex =
     storeInfo?.accentColor && storeInfo.accentColor.toUpperCase() !== '#C8281D'
       ? storeInfo.accentColor
@@ -90,23 +131,40 @@ export function CustomerStorefront({
   const themeAccent =
     customBrandHex || (isJoe ? '#FF562A' : isTwoGuys ? '#E6624D' : '#C8281D');
 
+  const savedProfile = useMemo(loadCustomerProfile, []);
+
   const [fulfillmentType, setFulfillmentType] = useState(
-    settings.deliveryEnabled ? 'delivery' : 'pickup'
+    savedProfile.fulfillmentType || (settings.deliveryEnabled ? 'delivery' : 'pickup')
   );
   const [activeCategory, setActiveCategory] = useState('all');
-  const [cart, setCart] = useState(loadSavedCart);
+  const [cart, setCart] = useState(() => loadSavedCart(tenantSlug));
+  const [requestId, setRequestId] = useState(makeUuid);
 
+  // Persist cart & regenerate idempotency key when cart changes
   useEffect(() => {
     try {
-      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+      localStorage.setItem(`maazab_cart_${tenantSlug}_v2`, JSON.stringify(cart));
     } catch {
-      // ignore quota errors
+      // ignore quota
     }
-  }, [cart]);
+    setRequestId(makeUuid());
+  }, [cart, tenantSlug]);
+
+  // Initialize Meta/TikTok Pixels when allowed by tenant plan
+  useEffect(() => {
+    if (!features.pixels) return;
+    initPixels({
+      metaPixelId: settings?.metaPixelId || import.meta.env.VITE_META_PIXEL_ID,
+      tiktokPixelId: settings?.tiktokPixelId || import.meta.env.VITE_TIKTOK_PIXEL_ID,
+      enabled: true,
+    });
+  }, [features.pixels, settings?.metaPixelId, settings?.tiktokPixelId]);
 
   // Vaul Bottom Sheets
   const [customizingItem, setCustomizingItem] = useState(null);
+  const [selectedModifiers, setSelectedModifiers] = useState({});
   const [selectedAddonIds, setSelectedAddonIds] = useState([]);
+  const [selectedRemovals, setSelectedRemovals] = useState([]);
   const [modalQty, setModalQty] = useState(1);
 
   const [cartOpen, setCartOpen] = useState(false);
@@ -114,13 +172,14 @@ export function CustomerStorefront({
   const [lookupCodeInput, setLookupCodeInput] = useState('');
   const [lookupError, setLookupError] = useState('');
 
-  // Checkout Form
-  const [customerName, setCustomerName] = useState('');
-  const [customerPhone, setCustomerPhone] = useState('');
-  const [deliveryArea, setDeliveryArea] = useState('المنصور');
-  const [deliveryLandmark, setDeliveryLandmark] = useState('');
-  const [gpsLocation, setGpsLocation] = useState(null);
+  // Checkout Form (persisted in localStorage)
+  const [customerName, setCustomerName] = useState(savedProfile.customerName || '');
+  const [customerPhone, setCustomerPhone] = useState(savedProfile.customerPhone || '');
+  const [deliveryArea, setDeliveryArea] = useState(savedProfile.deliveryArea || 'المنصور');
+  const [deliveryLandmark, setDeliveryLandmark] = useState(savedProfile.deliveryLandmark || '');
+  const [gpsLocation, setGpsLocation] = useState(savedProfile.gpsLocation || null);
   const [gpsStatus, setGpsStatus] = useState('');
+  const [gpsError, setGpsError] = useState('');
   const [pickupSlot, setPickupSlot] = useState('asap');
   const [pickupStyle, setPickupStyle] = useState('counter');
   const [carDetails, setCarDetails] = useState('');
@@ -128,6 +187,77 @@ export function CustomerStorefront({
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+
+  // Promo Code & Loyalty State
+  const [promoInput, setPromoInput] = useState(initialPromoCode || '');
+  const [appliedPromo, setAppliedPromo] = useState(null);
+  const [promoError, setPromoError] = useState('');
+  const [applyingPromo, setApplyingPromo] = useState(false);
+  const [loyaltyStatus, setLoyaltyStatus] = useState(null);
+
+  const deepLinkHandledRef = useRef(false);
+
+  // Persist customer checkout fields smoothly
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        CUSTOMER_PROFILE_KEY,
+        JSON.stringify({
+          customerName,
+          customerPhone,
+          deliveryArea,
+          deliveryLandmark,
+          gpsLocation,
+          fulfillmentType,
+        })
+      );
+    } catch {
+      // ignore
+    }
+  }, [customerName, customerPhone, deliveryArea, deliveryLandmark, gpsLocation, fulfillmentType]);
+
+  // Handle smart ad deep-links (/s/:slug/checkout, ?offer=<id>, ?promo=<CODE>)
+  useEffect(() => {
+    if (deepLinkHandledRef.current || !menu.length) return;
+    deepLinkHandledRef.current = true;
+
+    if (initialCheckoutOpen) {
+      if (cart.length > 0) {
+        setCartOpen(true);
+      } else {
+        // Zero dead-end! Keep all UTM/fbclid params and land directly on the menu
+        const qs = window.location.search || '';
+        window.history.replaceState({}, '', `/s/${tenantSlug}${qs}`);
+      }
+    }
+
+    if (initialOfferId) {
+      const target = menu.find((m) => m.id === initialOfferId && m.available);
+      if (target) openCustomizeSheet(target);
+    }
+  }, [menu, initialCheckoutOpen, initialOfferId, cart.length, tenantSlug]);
+
+  // Debounced Phone Loyalty Check
+  useEffect(() => {
+    if (!features.loyalty) {
+      setLoyaltyStatus(null);
+      return;
+    }
+    const clean = String(customerPhone || '').replace(/\D/g, '');
+    if (clean.length < 10) {
+      setLoyaltyStatus(null);
+      return;
+    }
+    const t = setTimeout(() => {
+      apiRequest(`/api/s/${tenantSlug}/loyalty?phone=${encodeURIComponent(customerPhone)}`)
+        .then((res) => {
+          if (res?.enabled && res.validPhone) setLoyaltyStatus(res);
+          else setLoyaltyStatus(null);
+        })
+        .catch(() => {});
+    }, 450);
+    return () => clearTimeout(t);
+  }, [customerPhone, features.loyalty, tenantSlug]);
 
   const coverItem = useMemo(
     () => menu.find((m) => m.id === 'jamr-ad-box') || menu[0],
@@ -165,18 +295,24 @@ export function CustomerStorefront({
         },
       ];
     }
-    const sections = categories
+    return categories
       .map((c) => ({
         ...c,
         items: menu.filter((m) => m.categoryId === c.id),
       }))
       .filter((s) => s.items.length > 0);
-    return sections;
   }, [activeCategory, categories, menu, visibleMenu]);
+
+  const getModifierGroupsForItem = (item) => {
+    if (!item || !features.advancedModifiers) return [];
+    return (modifierGroups || []).filter(
+      (g) => Array.isArray(g.categories) && g.categories.includes(item.categoryId)
+    );
+  };
 
   const getAddonsForItem = (item) => {
     if (!item) return [];
-    return addons.filter((a) => a.categories && a.categories.includes(item.categoryId));
+    return (addons || []).filter((a) => a.categories && a.categories.includes(item.categoryId));
   };
 
   const cartItemsEnriched = useMemo(() => {
@@ -184,14 +320,36 @@ export function CustomerStorefront({
       .map((entry) => {
         const item = menu.find((m) => m.id === entry.itemId);
         if (!item) return null;
-        const chosenAddons = entry.addonIds
+        const chosenModifiers = [];
+        const modSel = entry.modifierSelections || {};
+        for (const grp of modifierGroups || []) {
+          const optId = modSel[grp.id];
+          if (!optId) continue;
+          const opt = (grp.options || []).find((o) => o.id === optId);
+          if (opt && (opt.price > 0 || opt.id !== grp.defaultOptionId)) {
+            chosenModifiers.push(opt);
+          }
+        }
+        const chosenAddons = (entry.addonIds || [])
           .map((aid) => addons.find((a) => a.id === aid))
           .filter(Boolean);
-        const unitTotal = item.price + chosenAddons.reduce((s, a) => s + a.price, 0);
-        return { ...entry, item, chosenAddons, unitTotal, lineTotal: unitTotal * entry.quantity };
+        const removals = Array.isArray(entry.removals) ? entry.removals : [];
+        const unitTotal =
+          item.price +
+          chosenModifiers.reduce((s, m) => s + Number(m.price || 0), 0) +
+          chosenAddons.reduce((s, a) => s + Number(a.price || 0), 0);
+        return {
+          ...entry,
+          item,
+          chosenModifiers,
+          chosenAddons,
+          removals,
+          unitTotal,
+          lineTotal: unitTotal * entry.quantity,
+        };
       })
       .filter(Boolean);
-  }, [cart, menu, addons]);
+  }, [cart, menu, modifierGroups, addons]);
 
   const qtyByItem = useMemo(() => {
     const map = {};
@@ -209,28 +367,108 @@ export function CustomerStorefront({
     [cartItemsEnriched]
   );
 
-  const deliveryFee =
-    effectiveFulfillment === 'delivery' && subtotal > 0
-      ? subtotal >= settings.freeDeliveryThreshold
-        ? 0
-        : settings.deliveryFee
-      : 0;
+  // Re-evaluate applied promo when subtotal changes
+  const effectiveDiscount = useMemo(() => {
+    if (!appliedPromo || !features.promoCodes) return 0;
+    if (appliedPromo.promo?.type === 'free_delivery') return 0;
+    if (appliedPromo.promo?.type === 'fixed') {
+      return Math.min(subtotal, Number(appliedPromo.promo.value || 0));
+    }
+    const raw = Math.round((subtotal * Number(appliedPromo.promo?.value || 0)) / 100);
+    const cap = Number(appliedPromo.promo?.maxDiscount || 0);
+    return Math.min(subtotal, cap > 0 ? Math.min(raw, cap) : raw);
+  }, [appliedPromo, subtotal, features.promoCodes]);
 
-  const grandTotal = subtotal + deliveryFee;
+  const loyaltyFreeDelivery = Boolean(
+    features.loyalty && loyaltyStatus?.isRewardOrder && effectiveFulfillment === 'delivery'
+  );
+  const promoFreeDelivery = Boolean(appliedPromo?.freeDelivery);
+  const subtotalAfterDiscount = Math.max(0, subtotal - effectiveDiscount);
 
-  function addToCart(item, addonIds = [], qty = 1) {
-    if (!item.available) return;
-    const sorted = [...addonIds].sort();
-    const key = `${item.id}::${sorted.join(',')}`;
+  const deliveryEstimate = useMemo(
+    () =>
+      estimateDeliveryClient({
+        fulfillmentType: effectiveFulfillment,
+        subtotalAfterDiscount,
+        settings,
+        storeInfo,
+        branches,
+        baghdadAreas,
+        gpsLocation,
+        deliveryArea,
+        distancePricingEnabled: Boolean(features.distancePricing),
+        freeDeliveryOverride: loyaltyFreeDelivery || promoFreeDelivery,
+      }),
+    [
+      effectiveFulfillment,
+      subtotalAfterDiscount,
+      settings,
+      storeInfo,
+      branches,
+      baghdadAreas,
+      gpsLocation,
+      deliveryArea,
+      features.distancePricing,
+      loyaltyFreeDelivery,
+      promoFreeDelivery,
+    ]
+  );
+
+  const deliveryFee = deliveryEstimate.deliveryFee;
+  const grandTotal = subtotalAfterDiscount + deliveryFee;
+
+  // Cross-sell items inside Cart (drinks, dips, loaded fries not currently in cart)
+  const crossSellItems = useMemo(() => {
+    if (!features.advancedModifiers) return [];
+    const inCartIds = new Set(cart.map((c) => c.itemId));
+    const candidates = menu.filter(
+      (m) =>
+        m.available &&
+        !inCartIds.has(m.id) &&
+        (m.crossSell || m.categoryId === 'drinks' || m.id === 'loaded-ember-fries')
+    );
+    return candidates.slice(0, 5);
+  }, [menu, cart, features.advancedModifiers]);
+
+  // Auto-apply initial ?promo=CODE once cart has subtotal
+  useEffect(() => {
+    if (!initialPromoCode || !features.promoCodes || appliedPromo || subtotal <= 0) return;
+    handleApplyPromo(null, initialPromoCode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPromoCode, features.promoCodes, subtotal]);
+
+  function addToCart(item, addonIds = [], qty = 1, modifierSelections = {}, removals = []) {
+    if (!item.available || isSuspendedOrExpired) return;
+    const sortedAddons = [...addonIds].sort();
+    const sortedRems = [...removals].sort();
+    const modKey = Object.keys(modifierSelections || {})
+      .sort()
+      .map((k) => `${k}=${modifierSelections[k]}`)
+      .join('&');
+    const key = `${item.id}::${modKey}::${sortedAddons.join(',')}::${sortedRems.join(',')}`;
+
     setCart((prev) => {
       const existing = prev.find((p) => p.key === key);
-      if (existing) return prev.map((p) => (p.key === key ? { ...p, quantity: p.quantity + qty } : p));
-      return [...prev, { key, itemId: item.id, addonIds: sorted, quantity: qty }];
+      if (existing) {
+        return prev.map((p) => (p.key === key ? { ...p, quantity: p.quantity + qty } : p));
+      }
+      return [
+        ...prev,
+        {
+          key,
+          itemId: item.id,
+          modifierSelections,
+          addonIds: sortedAddons,
+          removals: sortedRems,
+          quantity: qty,
+        },
+      ];
     });
+    trackAddToCart(item, qty, item.price);
   }
 
   function adjustPlainItem(item, delta) {
-    const plainKey = `${item.id}::`;
+    const plainKey = `${item.id}::::::`;
     setCart((prev) => {
       const exact = prev.find((p) => p.key === plainKey);
       if (exact) {
@@ -246,7 +484,18 @@ export function CustomerStorefront({
           .map((p, i) => (i === idx ? { ...p, quantity: p.quantity - 1 } : p))
           .filter((p) => p.quantity > 0);
       }
-      return [...prev, { key: plainKey, itemId: item.id, addonIds: [], quantity: 1 }];
+      trackAddToCart(item, 1, item.price);
+      return [
+        ...prev,
+        {
+          key: plainKey,
+          itemId: item.id,
+          modifierSelections: {},
+          addonIds: [],
+          removals: [],
+          quantity: 1,
+        },
+      ];
     });
   }
 
@@ -259,10 +508,17 @@ export function CustomerStorefront({
   }
 
   function openCustomizeSheet(item) {
-    if (!item.available) return;
+    if (!item.available || isSuspendedOrExpired) return;
+    const defaults = {};
+    for (const grp of getModifierGroupsForItem(item)) {
+      defaults[grp.id] = grp.defaultOptionId || grp.options?.[0]?.id || '';
+    }
     setCustomizingItem(item);
+    setSelectedModifiers(defaults);
     setSelectedAddonIds([]);
+    setSelectedRemovals([]);
     setModalQty(1);
+    trackViewContent(item);
   }
 
   function toggleAddon(addonId) {
@@ -271,11 +527,18 @@ export function CustomerStorefront({
     );
   }
 
-  function handleLocateMe() {
+  function toggleRemoval(label) {
+    setSelectedRemovals((prev) =>
+      prev.includes(label) ? prev.filter((x) => x !== label) : [...prev, label]
+    );
+  }
+
+  function handleSimpleGps() {
+    setGpsError('');
     setGpsStatus('جاري تحديد الموقع...');
     if (!navigator.geolocation) {
-      setGpsLocation({ lat: 33.3152, lng: 44.3468 });
-      setGpsStatus('تم تحديد الموقع');
+      setGpsStatus('');
+      setGpsError('المتصفح لا يدعم GPS — اختر منطقتك واكتب أقرب نقطة دالة');
       return;
     }
     navigator.geolocation.getCurrentPosition(
@@ -284,25 +547,59 @@ export function CustomerStorefront({
           lat: Number(pos.coords.latitude.toFixed(6)),
           lng: Number(pos.coords.longitude.toFixed(6)),
         });
-        setGpsStatus('تم إرفاق الموقع');
+        setGpsStatus('تم إرفاق موقعك GPS');
       },
       () => {
-        setGpsLocation({ lat: 33.3152, lng: 44.3468 });
-        setGpsStatus('تم تثبيت الموقع');
+        setGpsStatus('');
+        setGpsError('تعذّر الوصول للـ GPS — تأكد من تفعيل الموقع أو اكتب أقرب نقطة دالة');
       },
-      { timeout: 4500 }
+      { enableHighAccuracy: true, timeout: 6500 }
     );
+  }
+
+  async function handleApplyPromo(e, overrideCode = null) {
+    if (e) e.preventDefault();
+    const codeToTry = String(overrideCode ?? promoInput).trim();
+    if (!codeToTry) return;
+    setPromoError('');
+    setApplyingPromo(true);
+    try {
+      const res = await apiRequest(`/api/s/${tenantSlug}/promo/validate`, {
+        method: 'POST',
+        body: JSON.stringify({ code: codeToTry, subtotal }),
+      });
+      setAppliedPromo(res);
+      setPromoInput(res.promo?.code || codeToTry.toUpperCase());
+      toast.success(res.messageAr || 'تم تطبيق كود الخصم');
+    } catch (err) {
+      setAppliedPromo(null);
+      setPromoError(err.message);
+    } finally {
+      setApplyingPromo(false);
+    }
+  }
+
+  function openCartModal() {
+    if (totalItemCount === 0) {
+      toast.info('أضف أصنافاً للسلة أولاً');
+      return;
+    }
+    trackInitiateCheckout(grandTotal, totalItemCount);
+    setCartOpen(true);
   }
 
   async function handleSubmitOrder(e) {
     e.preventDefault();
     setFormError('');
-    if (!cartItemsEnriched.length) return;
+    if (!cartItemsEnriched.length || isSuspendedOrExpired) return;
     setSubmitting(true);
+    const eventId = makeUuid();
     try {
-      const res = await apiRequest('/api/orders', {
+      const res = await apiRequest(`/api/s/${tenantSlug}/orders`, {
         method: 'POST',
         body: JSON.stringify({
+          requestId,
+          eventId,
           fulfillmentType: effectiveFulfillment,
           paymentMethod,
           customerName,
@@ -314,14 +611,21 @@ export function CustomerStorefront({
           pickupStyle,
           carDetails,
           notes,
+          promoCode: appliedPromo?.promo?.code || null,
+          attribution: getStoredAttribution(),
           items: cartItemsEnriched.map((c) => ({
             itemId: c.itemId,
             quantity: c.quantity,
-            addonIds: c.addonIds,
+            modifierSelections: c.modifierSelections || {},
+            addonIds: c.addonIds || [],
+            removals: c.removals || [],
           })),
         }),
       });
+      trackPurchase(res.order);
       setCart([]);
+      setAppliedPromo(null);
+      setPromoInput('');
       setCartOpen(false);
       setNotes('');
       onOrderCreated(res.order);
@@ -347,25 +651,36 @@ export function CustomerStorefront({
     }
   }
 
-  function handleOpenCartBar() {
-    if (totalItemCount === 0) {
-      toast.info('أضف أصنافاً للسلة أولاً');
-      return;
-    }
-    setCartOpen(true);
-  }
-
+  const customizeModGroups = getModifierGroupsForItem(customizingItem);
   const customizeAddonsList = getAddonsForItem(customizingItem);
-  const customizeTotal = customizingItem
-    ? (customizingItem.price +
-        selectedAddonIds.reduce((sum, id) => {
-          const found = addons.find((a) => a.id === id);
-          return sum + (found ? found.price : 0);
-        }, 0)) *
-      modalQty
-    : 0;
+  const customizeRemovalsList =
+    features.advancedModifiers && Array.isArray(customizingItem?.removableIngredients)
+      ? customizingItem.removableIngredients
+      : [];
 
-  // Shared CSS token wrappers for the three sheet tones
+  const customizeTotal = useMemo(() => {
+    if (!customizingItem) return 0;
+    let extra = 0;
+    for (const grp of customizeModGroups) {
+      const opt = (grp.options || []).find((o) => o.id === selectedModifiers[grp.id]);
+      if (opt) extra += Number(opt.price || 0);
+    }
+    for (const id of selectedAddonIds) {
+      const found = addons.find((a) => a.id === id);
+      if (found) extra += Number(found.price || 0);
+    }
+    return (customizingItem.price + extra) * modalQty;
+  }, [customizingItem, customizeModGroups, selectedModifiers, selectedAddonIds, addons, modalQty]);
+
+  const freeDeliveryRemaining =
+    effectiveFulfillment === 'delivery' &&
+    settings.freeDeliveryThreshold > 0 &&
+    !loyaltyFreeDelivery &&
+    !promoFreeDelivery
+      ? Math.max(0, settings.freeDeliveryThreshold - subtotalAfterDiscount)
+      : 0;
+
+  // Shared CSS token helpers
   const inputCls = isTwoGuys
     ? 'h-11 w-full rounded-[14px] border border-[#F6EFE4]/15 bg-[#22503F] px-3 text-sm text-[#F6EFE4] placeholder:text-[#F6EFE4]/40 outline-none focus:border-[#F6EFE4]/60'
     : isJoe
@@ -400,6 +715,81 @@ export function CustomerStorefront({
         : 'border-[#E7E4DE] bg-white text-[#625E58]'
     );
 
+  // Subtle Viral Platform Badge (only on Dhiyafa 25k plan when !hidePlatformBadge)
+  const renderViralBadge = () => {
+    if (features.hidePlatformBadge) return null;
+    return (
+      <div className="px-4 pt-4 pb-2 text-center">
+        <button
+          type="button"
+          onClick={onGoLanding}
+          className={cn(
+            'inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[11px] font-semibold transition-opacity hover:opacity-85',
+            isTwoGuys
+              ? 'border-[#F6EFE4]/15 bg-[#10291F] text-[#F6EFE4]/80'
+              : isJoe
+              ? 'border-[#EAE3DE] bg-white text-[#6E605B]'
+              : 'border-[#E7E4DE] bg-white text-[#625E58]'
+          )}
+        >
+          <Sparkle size={12} weight="fill" className="text-[var(--brand-accent)]" />
+          <span>
+            يعمل بنظام <strong>{platform?.nameAr || 'مَعزَب'}</strong> • {platform?.parentBrand || 'MS Group'} — احصل على منيو لمطعمك
+          </span>
+        </button>
+      </div>
+    );
+  };
+
+  // Preview Theme Bar (only shown when inspecting a theme from the Maazab landing page)
+  const renderPreviewBar = () => {
+    if (!previewTheme) return null;
+    return (
+      <div className="sticky top-0 z-[45] flex items-center justify-between gap-2 bg-[#141413] px-3 py-2 text-xs text-white">
+        <button
+          type="button"
+          onClick={onGoLanding}
+          className="inline-flex items-center gap-1 font-bold text-white hover:opacity-85"
+        >
+          <ArrowRight size={14} weight="bold" />
+          <span>رجوع لمنصة {platform?.nameAr || 'مَعزَب'}</span>
+        </button>
+        <div className="flex items-center gap-1">
+          {[
+            { id: 'clean', label: 'نظيف' },
+            { id: 'joeburger', label: 'جو برجر' },
+            { id: 'twoguys', label: '2Guys' },
+          ].map((th) => (
+            <button
+              key={th.id}
+              type="button"
+              onClick={() => {
+                const u = new URL(window.location.href);
+                u.searchParams.set('previewTheme', th.id);
+                window.location.href = u.toString();
+              }}
+              className={cn(
+                'rounded-full px-2.5 py-0.5 text-[11px] font-bold transition-colors',
+                chosenTheme === th.id ? 'bg-[#C8281D] text-white' : 'bg-white/15 text-white/80'
+              )}
+            >
+              {th.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  const renderExpiredBanner = () => {
+    if (!isSuspendedOrExpired) return null;
+    return (
+      <div className="bg-[#FDF2F1] px-4 py-2.5 text-center text-xs font-bold text-[#C8281D]">
+        عذراً، استقبال الطلبات على هذا المنيو متوقف مؤقتاً حالياً.
+      </div>
+    );
+  };
+
   // =========================================================================
   // THEME 1: CLEAN (Daylight Deliveroo / Toters)
   // =========================================================================
@@ -408,6 +798,8 @@ export function CustomerStorefront({
       style={{ '--brand-accent': themeAccent }}
       className="min-h-dvh bg-[#F6F5F3] pb-28 text-[#141413]"
     >
+      {renderPreviewBar()}
+      {renderExpiredBanner()}
       <div className="mx-auto w-full max-w-[680px] bg-white shadow-[0_0_0_1px_#EAE7E1] sm:my-4 sm:overflow-hidden sm:rounded-[24px]">
         {/* Edge-to-Edge Cover Photo */}
         <div className="relative h-[176px] w-full overflow-hidden bg-[#161311] sm:h-[225px]">
@@ -418,7 +810,7 @@ export function CustomerStorefront({
           />
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/25" />
 
-          {/* Clean Floating Action Bar Over Cover */}
+          {/* Clean Floating Action Bar Over Cover (NO public Admin button!) */}
           <div className="absolute inset-x-0 top-0 flex items-center justify-between px-4 pt-3.5">
             <div className="flex items-center gap-2">
               <a
@@ -439,35 +831,19 @@ export function CustomerStorefront({
               </a>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setTrackerOpen(true)}
-                aria-label="تتبع الطلب"
-                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/95 px-3 text-xs font-semibold text-[#141413] shadow-sm backdrop-blur-sm"
-              >
-                <Receipt size={16} weight="bold" />
-                {trackedOrder ? (
-                  <span className="ltr-num font-mono font-bold">#{trackedOrder.code}</span>
-                ) : (
-                  <span>تتبع</span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={onGoAdmin}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#141413]/90 px-3 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
-              >
-                <ChefHat size={15} weight="bold" />
-                <span>الإدارة</span>
-                {activeOrdersCount > 0 && (
-                  <span className="ltr-num inline-flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-[var(--brand-accent)] px-1 text-[11px] font-bold text-white">
-                    {activeOrdersCount}
-                  </span>
-                )}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setTrackerOpen(true)}
+              aria-label="تتبع الطلب"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/95 px-3.5 text-xs font-semibold text-[#141413] shadow-sm backdrop-blur-sm"
+            >
+              <Receipt size={16} weight="bold" />
+              {trackedOrder ? (
+                <span className="ltr-num font-mono font-bold">#{trackedOrder.code}</span>
+              ) : (
+                <span>تتبع طلبي</span>
+              )}
+            </button>
           </div>
         </div>
 
@@ -496,7 +872,7 @@ export function CustomerStorefront({
                 <span
                   className={cn(
                     'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold',
-                    settings.isOpen
+                    settings.isOpen && !isSuspendedOrExpired
                       ? 'bg-[#EEFBF3] text-[#15803D]'
                       : 'bg-[#FDF2F1] text-[var(--brand-accent)]'
                   )}
@@ -504,10 +880,12 @@ export function CustomerStorefront({
                   <span
                     className={cn(
                       'h-1.5 w-1.5 rounded-full',
-                      settings.isOpen ? 'bg-[#15803D]' : 'bg-[var(--brand-accent)]'
+                      settings.isOpen && !isSuspendedOrExpired
+                        ? 'bg-[#15803D]'
+                        : 'bg-[var(--brand-accent)]'
                     )}
                   />
-                  {settings.isOpen ? 'مفتوح' : 'مغلق'}
+                  {settings.isOpen && !isSuspendedOrExpired ? 'مفتوح' : 'مغلق'}
                 </span>
               </div>
 
@@ -558,9 +936,11 @@ export function CustomerStorefront({
                 </div>
                 <div className="tabular mt-0.5 text-xs font-bold text-[#141413]">
                   {effectiveFulfillment === 'delivery'
-                    ? settings.deliveryFee === 0
+                    ? features.distancePricing && settings.deliveryPricingMode === 'distance'
+                      ? 'حسب المسافة (من 2,000 د.ع)'
+                      : settings.deliveryFee === 0
                       ? 'مجاني'
-                      : `${formatIQD(settings.deliveryFee)}`
+                      : formatIQD(settings.deliveryFee)
                     : 'مجاني (0 د.ع)'}
                 </div>
               </div>
@@ -662,7 +1042,7 @@ export function CustomerStorefront({
                     className="h-full w-full object-cover"
                   />
 
-                  {item.available && (
+                  {item.available && !isSuspendedOrExpired && (
                     <div
                       onClick={(e) => e.stopPropagation()}
                       className="absolute bottom-1.5 left-1.5"
@@ -708,7 +1088,7 @@ export function CustomerStorefront({
         </section>
 
         {/* Location & Contact Footer */}
-        <section className="border-t border-[#ECEAE4] bg-[#FAF9F7] px-4 py-5">
+        <section id="store-footer" className="border-t border-[#ECEAE4] bg-[#FAF9F7] px-4 py-5">
           <div className="overflow-hidden rounded-2xl border border-[#E7E4DE] bg-white">
             <div className="h-[155px] w-full bg-[#F1EFEA]">
               <iframe
@@ -757,6 +1137,7 @@ export function CustomerStorefront({
               </div>
             </div>
           </div>
+          {renderViralBadge()}
         </section>
       </div>
 
@@ -765,7 +1146,7 @@ export function CustomerStorefront({
         <div className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-[680px] px-4 pb-safe pt-2">
           <button
             type="button"
-            onClick={() => setCartOpen(true)}
+            onClick={openCartModal}
             className="flex h-[54px] w-full items-center justify-between rounded-2xl bg-[#141413] px-4 text-white shadow-[0_10px_28px_rgba(20,20,19,0.28)] transition-opacity active:opacity-90"
           >
             <div className="flex items-center gap-2.5">
@@ -796,6 +1177,8 @@ export function CustomerStorefront({
         totalItemCount > 0 ? 'pb-36' : 'pb-24'
       )}
     >
+      {renderPreviewBar()}
+      {renderExpiredBanner()}
       <div className="mx-auto min-h-dvh w-full max-w-[448px] bg-[#FEFBF8] sm:border-x sm:border-[#EAE3DE]">
         {/* Sticky App Header */}
         <header className="sticky top-0 z-40 flex h-[58px] items-center justify-between gap-2 border-b border-[#EAE3DE] bg-[#FEFBF8]/95 px-4 backdrop-blur-md">
@@ -827,7 +1210,7 @@ export function CustomerStorefront({
             </a>
             <button
               type="button"
-              onClick={handleOpenCartBar}
+              onClick={openCartModal}
               aria-label="السلة"
               className="relative grid h-9 w-9 place-items-center rounded-full bg-[#FAF0E8] text-[#1A0E0C] transition-colors active:opacity-80"
             >
@@ -845,7 +1228,9 @@ export function CustomerStorefront({
         <div className="flex items-center justify-center gap-1.5 border-b border-[#EAE3DE] bg-gradient-to-l from-[#FFE6D2]/60 via-[#FFE6D2] to-[#FFE6D2]/60 px-4 py-2 text-center text-xs font-extrabold text-[var(--brand-accent)]">
           <Flame size={14} weight="fill" className="shrink-0" />
           <span className="truncate">
-            {settings.freeDeliveryThreshold > 0
+            {features.loyalty
+              ? `كل ${settings.loyaltyEveryNthOrder || 5} طلبات توصيلك مجاني · أو مجاني فوق ${formatIQD(settings.freeDeliveryThreshold)}`
+              : settings.freeDeliveryThreshold > 0
               ? `توصيل مجاني للطلبات فوق ${formatIQD(settings.freeDeliveryThreshold)}`
               : storeInfo.tagline}
           </span>
@@ -880,7 +1265,7 @@ export function CustomerStorefront({
                 <span
                   className={cn(
                     'inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold',
-                    settings.isOpen
+                    settings.isOpen && !isSuspendedOrExpired
                       ? 'bg-[#EEFBF3] text-[#15803D]'
                       : 'bg-[#FFE6D2] text-[var(--brand-accent)]'
                   )}
@@ -888,10 +1273,12 @@ export function CustomerStorefront({
                   <span
                     className={cn(
                       'h-1.5 w-1.5 rounded-full',
-                      settings.isOpen ? 'bg-[#15803D]' : 'bg-[var(--brand-accent)]'
+                      settings.isOpen && !isSuspendedOrExpired
+                        ? 'bg-[#15803D]'
+                        : 'bg-[var(--brand-accent)]'
                     )}
                   />
-                  {settings.isOpen ? 'مفتوح هسه' : 'مغلق'}
+                  {settings.isOpen && !isSuspendedOrExpired ? 'مفتوح هسه' : 'مغلق'}
                 </span>
               </div>
               <div className="mt-0.5 truncate text-xs text-[#6E605B]">
@@ -909,8 +1296,8 @@ export function CustomerStorefront({
               <Moped size={14} weight="bold" className="text-[var(--brand-accent)]" />
               <span>
                 {effectiveFulfillment === 'delivery'
-                  ? settings.deliveryFee === 0
-                    ? 'التوصيل مجاني'
+                  ? features.distancePricing && settings.deliveryPricingMode === 'distance'
+                    ? 'التوصيل حسب المسافة'
                     : `التوصيل ${formatIQD(settings.deliveryFee)}`
                   : 'استلام مجاني'}
               </span>
@@ -973,7 +1360,7 @@ export function CustomerStorefront({
           </div>
         </nav>
 
-        {/* Horizontal Popular Carousel ("الأكثر طلباً") */}
+        {/* Horizontal Popular Carousel */}
         {activeCategory === 'all' && popularMenu.length > 0 && (
           <section className="pt-5 pb-2">
             <div className="mb-3 flex items-center justify-between px-4">
@@ -1000,32 +1387,34 @@ export function CustomerStorefront({
                         loading="lazy"
                         className="h-full w-full object-cover"
                       />
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="absolute bottom-2 left-2"
-                      >
-                        {qty > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => addToCart(item, [], 1)}
-                            className="ltr-num inline-flex h-9 min-w-[36px] items-center justify-center rounded-full bg-[var(--brand-accent)] px-2.5 text-xs font-extrabold text-white shadow-md"
-                          >
-                            {qty}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            aria-label={`إضافة ${item.nameAr}`}
-                            onClick={() => {
-                              addToCart(item, [], 1);
-                              toast.success(`تمت إضافة ${item.nameAr}`);
-                            }}
-                            className="grid h-9 w-9 place-items-center rounded-full bg-white text-[var(--brand-accent)] shadow-md transition-transform active:scale-92"
-                          >
-                            <Plus size={18} weight="bold" />
-                          </button>
-                        )}
-                      </div>
+                      {!isSuspendedOrExpired && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute bottom-2 left-2"
+                        >
+                          {qty > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => addToCart(item, [], 1)}
+                              className="ltr-num inline-flex h-9 min-w-[36px] items-center justify-center rounded-full bg-[var(--brand-accent)] px-2.5 text-xs font-extrabold text-white shadow-md"
+                            >
+                              {qty}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`إضافة ${item.nameAr}`}
+                              onClick={() => {
+                                addToCart(item, [], 1);
+                                toast.success(`تمت إضافة ${item.nameAr}`);
+                              }}
+                              className="grid h-9 w-9 place-items-center rounded-full bg-white text-[var(--brand-accent)] shadow-md transition-transform active:scale-92"
+                            >
+                              <Plus size={18} weight="bold" />
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className="mt-2 truncate text-[13.5px] font-bold text-[#1A0E0C]">
@@ -1048,7 +1437,7 @@ export function CustomerStorefront({
           </section>
         )}
 
-        {/* Borderless #EAE3DE-Divided Menu Sections */}
+        {/* Borderless Menu Sections */}
         {groupedSections.map((sec) => (
           <section key={sec.id} className="pt-4">
             <div className="flex items-baseline justify-between px-4 pb-1">
@@ -1063,7 +1452,8 @@ export function CustomerStorefront({
             <div className="divide-y divide-[#EAE3DE] px-4">
               {sec.items.map((item) => {
                 const qty = qtyByItem[item.id] || 0;
-                const hasAddons = getAddonsForItem(item).length > 0;
+                const hasCustom =
+                  getAddonsForItem(item).length > 0 || getModifierGroupsForItem(item).length > 0;
                 return (
                   <article
                     key={item.id}
@@ -1114,12 +1504,12 @@ export function CustomerStorefront({
                           )}
                         </div>
 
-                        {item.available && (
+                        {item.available && !isSuspendedOrExpired && (
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (hasAddons && qty === 0) {
+                              if (hasCustom && qty === 0) {
                                 openCustomizeSheet(item);
                               } else {
                                 addToCart(item, [], 1);
@@ -1138,7 +1528,7 @@ export function CustomerStorefront({
                                 <Check size={13} weight="bold" />
                                 <span>في السلة · {qty}</span>
                               </>
-                            ) : hasAddons ? (
+                            ) : hasCustom ? (
                               <>
                                 <SlidersHorizontal size={13} weight="bold" />
                                 <span>تخصيص</span>
@@ -1170,7 +1560,7 @@ export function CustomerStorefront({
         ))}
 
         {/* Warm Baghdad Footer */}
-        <footer className="mt-6 border-t border-[#EAE3DE] bg-[#FAF0E8]/70 px-4 py-6 text-center">
+        <footer id="store-footer" className="mt-6 border-t border-[#EAE3DE] bg-[#FAF0E8]/70 px-4 py-6 text-center">
           <div className="text-sm font-extrabold text-[#1A0E0C]">
             {storeInfo.nameAr} · {storeInfo.nameEn}
           </div>
@@ -1205,6 +1595,7 @@ export function CustomerStorefront({
               <span>واتساب</span>
             </a>
           </div>
+          {renderViralBadge()}
         </footer>
       </div>
 
@@ -1213,7 +1604,7 @@ export function CustomerStorefront({
         <div className="fixed inset-x-0 bottom-[66px] z-40 mx-auto max-w-[448px] px-4">
           <button
             type="button"
-            onClick={() => setCartOpen(true)}
+            onClick={openCartModal}
             className="flex h-[50px] w-full items-center justify-between rounded-full bg-[var(--brand-accent)] px-4 text-white shadow-[0_10px_26px_rgba(255,86,42,0.34)] transition-opacity active:opacity-90"
           >
             <div className="flex items-center gap-2.5">
@@ -1230,7 +1621,7 @@ export function CustomerStorefront({
         </div>
       )}
 
-      {/* Native-Style 4-Tab Bottom Navigation */}
+      {/* Native-Style 4-Tab Bottom Navigation (4th tab = موقعنا — NO public Admin button!) */}
       <nav
         aria-label="التنقل السفلي"
         className="fixed inset-x-0 bottom-0 z-40 mx-auto max-w-[448px] border-t border-[#EAE3DE] bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md"
@@ -1247,7 +1638,7 @@ export function CustomerStorefront({
 
           <button
             type="button"
-            onClick={handleOpenCartBar}
+            onClick={openCartModal}
             className="relative flex flex-col items-center justify-center gap-0.5 text-[#6E605B] hover:text-[#1A0E0C]"
           >
             <div className="relative">
@@ -1268,25 +1659,17 @@ export function CustomerStorefront({
           >
             <Receipt size={20} weight="bold" />
             <span className="text-[10.5px] font-bold">
-              {trackedOrder ? `#${trackedOrder.code}` : 'الطلب'}
+              {trackedOrder ? `#${trackedOrder.code}` : 'طلبي'}
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={onGoAdmin}
-            className="relative flex flex-col items-center justify-center gap-0.5 text-[#6E605B] hover:text-[#1A0E0C]"
+          <a
+            href="#store-footer"
+            className="flex flex-col items-center justify-center gap-0.5 text-[#6E605B] hover:text-[#1A0E0C]"
           >
-            <div className="relative">
-              <ChefHat size={20} weight="bold" />
-              {activeOrdersCount > 0 && (
-                <span className="ltr-num absolute -top-1.5 -left-2.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-[#1A0E0C] px-1 text-[9.5px] font-bold text-white">
-                  {activeOrdersCount}
-                </span>
-              )}
-            </div>
-            <span className="text-[10.5px] font-bold">الإدارة</span>
-          </button>
+            <MapPin size={20} weight="bold" />
+            <span className="text-[10.5px] font-bold">موقعنا</span>
+          </a>
         </div>
       </nav>
     </div>
@@ -1303,8 +1686,10 @@ export function CustomerStorefront({
         style={{ '--brand-accent': themeAccent }}
         className="theme-twoguys min-h-dvh bg-[#193F32] pb-28 text-[#F6EFE4]"
       >
+        {renderPreviewBar()}
+        {renderExpiredBanner()}
         <div className="mx-auto w-full max-w-[480px] px-4">
-          {/* Minimal Non-Sticky Top Bar */}
+          {/* Minimal Non-Sticky Top Bar (NO public Admin button!) */}
           <header className="flex items-center justify-between gap-2 pt-4 pb-3.5">
             <div className="flex min-w-0 items-center gap-2.5">
               <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full border border-[#F6EFE4]/20 bg-[#10291F]">
@@ -1327,7 +1712,7 @@ export function CustomerStorefront({
             <div className="flex shrink-0 items-center gap-1.5">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/55 px-2.5 py-1.5 text-[10.5px] font-medium text-[#F6EFE4]/85">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]" />
-                <span className="max-w-[96px] truncate sm:max-w-[140px]">
+                <span className="max-w-[100px] truncate sm:max-w-[140px]">
                   {storeInfo.addressShort}
                 </span>
               </span>
@@ -1339,19 +1724,13 @@ export function CustomerStorefront({
               >
                 <Receipt size={16} weight="bold" />
               </button>
-              <button
-                type="button"
-                onClick={onGoAdmin}
-                aria-label="لوحة الإدارة"
-                className="relative grid h-9 w-9 place-items-center rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/60 text-[#F6EFE4] transition-colors hover:bg-[#22503F]"
+              <a
+                href={`tel:${storeInfo.phonePrimary}`}
+                aria-label="اتصال"
+                className="grid h-9 w-9 place-items-center rounded-full border border-[#F6EFE4]/15 bg-[#10291F]/60 text-[#F6EFE4] transition-colors hover:bg-[#22503F]"
               >
-                <ChefHat size={16} weight="bold" />
-                {activeOrdersCount > 0 && (
-                  <span className="ltr-num absolute -top-1 -left-1 grid h-4.5 min-w-[18px] place-items-center rounded-full bg-[var(--brand-accent)] px-1 text-[10px] font-bold text-[#F6EFE4]">
-                    {activeOrdersCount}
-                  </span>
-                )}
-              </button>
+                <Phone size={16} weight="bold" />
+              </a>
             </div>
           </header>
 
@@ -1368,7 +1747,7 @@ export function CustomerStorefront({
               <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--brand-accent)] px-3 py-1 text-[11px] font-bold text-[#F6EFE4] shadow-sm">
                 <Flame size={13} weight="fill" />
                 <span>
-                  {storeInfo.subtitleAr} · {settings.isOpen ? 'مفتوح الآن' : 'مغلق'}
+                  {storeInfo.subtitleAr} · {settings.isOpen && !isSuspendedOrExpired ? 'مفتوح الآن' : 'مغلق'}
                 </span>
               </div>
 
@@ -1489,7 +1868,7 @@ export function CustomerStorefront({
                               </div>
                             </div>
 
-                            {item.available && (
+                            {item.available && !isSuspendedOrExpired && (
                               <button
                                 type="button"
                                 aria-label={`إضافة ${item.nameAr}`}
@@ -1525,7 +1904,6 @@ export function CustomerStorefront({
                             {itemNumber}
                           </span>
 
-                          {/* Protruding Circular Cutout Dish Photo */}
                           <div className="mx-auto -mt-11 mb-2.5 h-[108px] w-[108px] shrink-0 overflow-hidden rounded-full bg-[#10291F] shadow-[0_14px_20px_rgba(0,0,0,0.44)] ring-2 ring-[#F6EFE4]/15 sm:h-[124px] sm:w-[124px]">
                             <img
                               src={item.image}
@@ -1556,7 +1934,7 @@ export function CustomerStorefront({
                               )}
                             </div>
 
-                            {item.available && (
+                            {item.available && !isSuspendedOrExpired && (
                               <button
                                 type="button"
                                 aria-label={`إضافة ${item.nameAr}`}
@@ -1586,7 +1964,7 @@ export function CustomerStorefront({
           </div>
 
           {/* Forest Contact & Location Footer Card */}
-          <footer className="mt-8 rounded-[26px] border border-[#F6EFE4]/12 bg-[#10291F] p-4">
+          <footer id="store-footer" className="mt-8 rounded-[26px] border border-[#F6EFE4]/12 bg-[#10291F] p-4">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="text-sm font-bold text-[#F6EFE4]">{storeInfo.addressAr}</div>
@@ -1631,6 +2009,7 @@ export function CustomerStorefront({
               </a>
             </div>
           </footer>
+          {renderViralBadge()}
         </div>
 
         {/* Floating Frosted-Glass Pill Bottom Cart Bar */}
@@ -1648,7 +2027,7 @@ export function CustomerStorefront({
 
               <button
                 type="button"
-                onClick={handleOpenCartBar}
+                onClick={openCartModal}
                 className="flex h-12 flex-1 items-center justify-between rounded-full bg-[var(--brand-accent)] px-4 text-[#F6EFE4] transition-opacity active:opacity-90"
               >
                 <div className="flex items-center gap-2">
@@ -1733,7 +2112,13 @@ export function CustomerStorefront({
                 size="lg"
                 className={cn('flex-1', (isJoe || isTwoGuys) && 'rounded-full')}
                 onClick={() => {
-                  addToCart(customizingItem, selectedAddonIds, modalQty);
+                  addToCart(
+                    customizingItem,
+                    selectedAddonIds,
+                    modalQty,
+                    selectedModifiers,
+                    selectedRemovals
+                  );
                   setCustomizingItem(null);
                   toast.success(`تمت إضافة ${customizingItem.nameAr}`);
                 }}
@@ -1773,59 +2158,202 @@ export function CustomerStorefront({
               </button>
             </div>
 
-            <div className="px-4 pt-4 pb-2">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3
-                    className={cn(
-                      'm-0 text-lg font-extrabold',
-                      isTwoGuys ? 'text-[#F6EFE4]' : isJoe ? 'text-[#1A0E0C]' : 'text-[#141413]'
-                    )}
-                  >
-                    {customizingItem.nameAr}
-                  </h3>
-                  {customizingItem.nameEn && (
-                    <div
+            <div className="px-4 pt-4 pb-2 space-y-5">
+              <div>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3
                       className={cn(
-                        'mt-0.5 text-[11px] font-semibold tracking-wider uppercase',
-                        isTwoGuys ? 'text-[#F6EFE4]/55' : 'text-[#8E8980]'
+                        'm-0 text-lg font-extrabold',
+                        isTwoGuys ? 'text-[#F6EFE4]' : isJoe ? 'text-[#1A0E0C]' : 'text-[#141413]'
                       )}
                     >
-                      {customizingItem.nameEn}
-                    </div>
-                  )}
-                </div>
-                <span
-                  className={cn(
-                    'tabular shrink-0 text-base font-extrabold',
-                    isJoe
-                      ? 'text-[var(--brand-accent)]'
-                      : isTwoGuys
-                      ? 'text-[#F6EFE4]'
-                      : 'text-[#141413]'
-                  )}
-                >
-                  {formatIQD(customizingItem.price)}
-                </span>
-              </div>
-              <p
-                className={cn(
-                  'mt-1.5 text-[13px] leading-relaxed',
-                  isTwoGuys ? 'text-[#F6EFE4]/70' : isJoe ? 'text-[#6E605B]' : 'text-[#625E58]'
-                )}
-              >
-                {customizingItem.description}
-              </p>
-
-              {customizeAddonsList.length > 0 && (
-                <div className="mt-5">
-                  <div
+                      {customizingItem.nameAr}
+                    </h3>
+                    {customizingItem.nameEn && (
+                      <div
+                        className={cn(
+                          'mt-0.5 text-[11px] font-semibold tracking-wider uppercase',
+                          isTwoGuys ? 'text-[#F6EFE4]/55' : 'text-[#8E8980]'
+                        )}
+                      >
+                        {customizingItem.nameEn}
+                      </div>
+                    )}
+                  </div>
+                  <span
                     className={cn(
-                      'mb-2.5 text-xs font-bold',
-                      isTwoGuys ? 'text-[#F6EFE4]/65' : 'text-[#8E8980]'
+                      'tabular shrink-0 text-base font-extrabold',
+                      isJoe
+                        ? 'text-[var(--brand-accent)]'
+                        : isTwoGuys
+                        ? 'text-[#F6EFE4]'
+                        : 'text-[#141413]'
                     )}
                   >
-                    {isJoe ? 'خله وجبة وإضافات اختيارية' : 'إضافات اختيارية'}
+                    {formatIQD(customizingItem.price)}
+                  </span>
+                </div>
+                <p
+                  className={cn(
+                    'mt-1.5 text-[13px] leading-relaxed',
+                    isTwoGuys ? 'text-[#F6EFE4]/70' : isJoe ? 'text-[#6E605B]' : 'text-[#625E58]'
+                  )}
+                >
+                  {customizingItem.description}
+                </p>
+              </div>
+
+              {/* Structured Radio Modifier Groups (Size / Meal Upgrade) */}
+              {customizeModGroups.map((grp) => (
+                <div key={grp.id}>
+                  <div className="mb-2 flex items-center justify-between">
+                    <span
+                      className={cn(
+                        'text-xs font-extrabold',
+                        isTwoGuys ? 'text-[#F6EFE4]/85' : 'text-[#141413]'
+                      )}
+                    >
+                      {grp.nameAr}
+                    </span>
+                    <span
+                      className={cn(
+                        'rounded-full px-2 py-0.5 text-[10px] font-bold',
+                        isTwoGuys
+                          ? 'bg-[#22503F] text-[#F6EFE4]/80'
+                          : isJoe
+                          ? 'bg-[#FFE6D2] text-[var(--brand-accent)]'
+                          : 'bg-[#F1EFEA] text-[#625E58]'
+                      )}
+                    >
+                      اختر واحد
+                    </span>
+                  </div>
+                  <div
+                    className={cn(
+                      'divide-y rounded-2xl border',
+                      isTwoGuys
+                        ? 'divide-[#F6EFE4]/10 border-[#F6EFE4]/12 bg-[#22503F]'
+                        : isJoe
+                        ? 'divide-[#EAE3DE] border-[#EAE3DE] bg-white'
+                        : 'divide-[#ECEAE4] border-[#ECEAE4] bg-white'
+                    )}
+                  >
+                    {(grp.options || []).map((opt) => {
+                      const active = selectedModifiers[grp.id] === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedModifiers((prev) => ({ ...prev, [grp.id]: opt.id }))
+                          }
+                          className="flex w-full items-center justify-between gap-3 px-3.5 py-3 text-right"
+                        >
+                          <div className="flex items-center gap-3">
+                            <span
+                              className={cn(
+                                'grid h-5 w-5 place-items-center rounded-full border-2 transition-colors',
+                                active
+                                  ? 'border-[var(--brand-accent)]'
+                                  : isTwoGuys
+                                  ? 'border-[#F6EFE4]/35'
+                                  : 'border-[#CFCBC3]'
+                              )}
+                            >
+                              {active && (
+                                <span className="h-2.5 w-2.5 rounded-full bg-[var(--brand-accent)]" />
+                              )}
+                            </span>
+                            <span
+                              className={cn(
+                                'text-[13.5px] font-semibold',
+                                isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]'
+                              )}
+                            >
+                              {opt.nameAr}
+                            </span>
+                          </div>
+                          <span
+                            className={cn(
+                              'tabular text-xs font-bold',
+                              opt.price > 0
+                                ? isTwoGuys
+                                  ? 'text-[#F6EFE4]'
+                                  : 'text-[var(--brand-accent)]'
+                                : isTwoGuys
+                                ? 'text-[#F6EFE4]/55'
+                                : 'text-[#8E8980]'
+                            )}
+                          >
+                            {opt.price > 0 ? `+${formatIQD(opt.price)}` : 'مشمول'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+
+              {/* Free Ingredient Removal Chips */}
+              {customizeRemovalsList.length > 0 && (
+                <div>
+                  <div className="mb-2 flex items-center justify-between">
+                    <span
+                      className={cn(
+                        'text-xs font-extrabold',
+                        isTwoGuys ? 'text-[#F6EFE4]/85' : 'text-[#141413]'
+                      )}
+                    >
+                      إزالة مكونات
+                    </span>
+                    <span
+                      className={cn(
+                        'text-[11px] font-semibold',
+                        isTwoGuys ? 'text-[#F6EFE4]/60' : 'text-[#8E8980]'
+                      )}
+                    >
+                      اختياري · مجاناً
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {customizeRemovalsList.map((rem) => {
+                      const active = selectedRemovals.includes(rem);
+                      return (
+                        <button
+                          key={rem}
+                          type="button"
+                          onClick={() => toggleRemoval(rem)}
+                          className={cn(
+                            'inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-bold transition-colors',
+                            active
+                              ? 'border-[var(--brand-accent)] bg-[var(--brand-accent)] text-white'
+                              : isTwoGuys
+                              ? 'border-[#F6EFE4]/18 bg-[#22503F] text-[#F6EFE4]/85'
+                              : isJoe
+                              ? 'border-[#EAE3DE] bg-white text-[#6E605B]'
+                              : 'border-[#E7E4DE] bg-[#FAF9F7] text-[#625E58]'
+                          )}
+                        >
+                          {active && <X size={12} weight="bold" />}
+                          <span>{rem}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Optional Extras & Sauces */}
+              {customizeAddonsList.length > 0 && (
+                <div>
+                  <div
+                    className={cn(
+                      'mb-2 text-xs font-extrabold',
+                      isTwoGuys ? 'text-[#F6EFE4]/85' : 'text-[#141413]'
+                    )}
+                  >
+                    إضافات وصوصات
                   </div>
                   <div
                     className={cn(
@@ -1901,18 +2429,68 @@ export function CustomerStorefront({
           cartItemsEnriched.length > 0 && (
             <Button
               type="submit"
-              form="jamr-checkout"
+              form="maazab-checkout"
               variant="brand"
               size="lg"
               className={cn('w-full', (isJoe || isTwoGuys) && 'rounded-full')}
-              disabled={submitting || !settings.isOpen}
+              disabled={submitting || !settings.isOpen || isSuspendedOrExpired}
             >
               {submitting ? 'جاري إرسال الطلب...' : `تأكيد الطلب · ${formatIQD(grandTotal)}`}
             </Button>
           )
         }
       >
-        <form id="jamr-checkout" onSubmit={handleSubmitOrder} className="space-y-4">
+        <form id="maazab-checkout" onSubmit={handleSubmitOrder} className="space-y-4">
+          {/* Free Delivery Progress Bar */}
+          {effectiveFulfillment === 'delivery' && settings.freeDeliveryThreshold > 0 && (
+            <div
+              className={cn(
+                'rounded-2xl px-3.5 py-2.5 text-xs font-bold',
+                freeDeliveryRemaining === 0
+                  ? isTwoGuys
+                    ? 'bg-[#25B864]/20 text-[#86EFAC]'
+                    : 'bg-[#EEFBF3] text-[#15803D]'
+                  : isTwoGuys
+                  ? 'bg-[#22503F] text-[#F6EFE4]'
+                  : isJoe
+                  ? 'bg-[#FFE6D2] text-[#1A0E0C]'
+                  : 'bg-[#FAF9F7] border border-[#ECEAE4] text-[#141413]'
+              )}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span>
+                  {loyaltyFreeDelivery
+                    ? '🎁 توصيلك مجاني بمكافأة الولاء!'
+                    : freeDeliveryRemaining === 0
+                    ? '🎉 مبروك! حصلت على توصيل مجاني'
+                    : `باقي ${formatIQD(freeDeliveryRemaining)} للتوصيل المجاني`}
+                </span>
+                <span className="tabular opacity-75">
+                  {Math.min(
+                    100,
+                    Math.round((subtotalAfterDiscount / settings.freeDeliveryThreshold) * 100)
+                  )}
+                  %
+                </span>
+              </div>
+              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-black/10">
+                <div
+                  className="h-full rounded-full bg-[var(--brand-accent)] transition-all duration-300"
+                  style={{
+                    width: `${
+                      loyaltyFreeDelivery || freeDeliveryRemaining === 0
+                        ? 100
+                        : Math.min(
+                            100,
+                            Math.round((subtotalAfterDiscount / settings.freeDeliveryThreshold) * 100)
+                          )
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
           {/* Cart Items */}
           <div
             className={cn(
@@ -1936,14 +2514,29 @@ export function CustomerStorefront({
                   >
                     {entry.item.nameAr}
                   </div>
+                  {entry.chosenModifiers.length > 0 && (
+                    <div
+                      className={cn(
+                        'mt-0.5 text-[11px] font-semibold',
+                        isTwoGuys ? 'text-[#F6EFE4]/80' : 'text-[#141413]/75'
+                      )}
+                    >
+                      {entry.chosenModifiers.map((m) => m.nameAr).join(' · ')}
+                    </div>
+                  )}
                   {entry.chosenAddons.length > 0 && (
                     <div
                       className={cn(
-                        'mt-0.5 text-[11.5px]',
+                        'mt-0.5 text-[11px]',
                         isTwoGuys ? 'text-[#F6EFE4]/65' : 'text-[#625E58]'
                       )}
                     >
                       + {entry.chosenAddons.map((a) => a.nameAr).join('، ')}
+                    </div>
+                  )}
+                  {entry.removals.length > 0 && (
+                    <div className="mt-0.5 text-[11px] font-semibold text-[#C8281D]">
+                      {entry.removals.join(' · ')}
                     </div>
                   )}
                   <div className="tabular mt-1 text-xs font-bold text-[var(--brand-accent)]">
@@ -1953,7 +2546,7 @@ export function CustomerStorefront({
 
                 <div
                   className={cn(
-                    'inline-flex h-8 items-center gap-1.5 rounded-full border px-1',
+                    'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-1',
                     isTwoGuys
                       ? 'border-[#F6EFE4]/15 bg-[#22503F]'
                       : 'rounded-xl border-[#E7E4DE] bg-white'
@@ -1991,6 +2584,60 @@ export function CustomerStorefront({
             ))}
           </div>
 
+          {/* Cart Cross-Sell Shelf ("كمّل وجبتك") */}
+          {crossSellItems.length > 0 && (
+            <div>
+              <div className={labelCls}>كمّل وجبتك بمشروب أو صوص</div>
+              <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+                {crossSellItems.map((cs) => (
+                  <div
+                    key={`cs-${cs.id}`}
+                    className={cn(
+                      'flex w-[148px] shrink-0 items-center gap-2 rounded-2xl border p-2',
+                      isTwoGuys
+                        ? 'border-[#F6EFE4]/15 bg-[#22503F]'
+                        : isJoe
+                        ? 'border-[#EAE3DE] bg-white'
+                        : 'border-[#E7E4DE] bg-white'
+                    )}
+                  >
+                    <img
+                      src={cs.image}
+                      alt={cs.nameAr}
+                      className="h-11 w-11 shrink-0 rounded-xl object-cover"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className={cn(
+                          'truncate text-[11.5px] font-bold',
+                          isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]'
+                        )}
+                      >
+                        {cs.nameAr}
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-1">
+                        <span className="tabular text-[11px] font-bold text-[var(--brand-accent)]">
+                          {formatIQD(cs.price)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            addToCart(cs, [], 1);
+                            toast.success(`أضيف ${cs.nameAr}`);
+                          }}
+                          className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[var(--brand-accent)] text-white"
+                          aria-label={`إضافة ${cs.nameAr}`}
+                        >
+                          <Plus size={12} weight="bold" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Fulfillment Mode */}
           <Tabs value={effectiveFulfillment} onValueChange={setFulfillmentType}>
             <TabsList tone={sheetTone}>
@@ -2006,56 +2653,128 @@ export function CustomerStorefront({
           </Tabs>
 
           {/* Name & Phone */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className={labelCls}>الاسم *</label>
-              <input
-                required
-                placeholder="اسمك الكامل"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className={labelCls}>رقم الموبايل *</label>
-              <input
-                required
-                inputMode="tel"
-                placeholder="077..."
-                value={customerPhone}
-                onChange={(e) => setCustomerPhone(e.target.value)}
-                className={cn('ltr-num font-mono', inputCls)}
-              />
-            </div>
-          </div>
-
-          {effectiveFulfillment === 'delivery' ? (
-            <div className={cn('space-y-2.5 p-3.5', panelCls)}>
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className={labelCls}>
-                  {isJoe ? 'وين نوصل طلبك؟ (بغداد)' : 'المنطقة (بغداد)'}
-                </label>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {BAGHDAD_AREAS.map((area) => (
-                    <button
-                      key={area}
-                      type="button"
-                      onClick={() => setDeliveryArea(area)}
-                      className={chipBtnCls(deliveryArea === area)}
-                    >
-                      {area}
-                    </button>
-                  ))}
-                </div>
+                <label className={labelCls}>الاسم *</label>
                 <input
                   required
-                  placeholder="أو اكتب اسم المنطقة..."
-                  value={deliveryArea}
-                  onChange={(e) => setDeliveryArea(e.target.value)}
-                  className={cn('mt-2', inputCls)}
+                  placeholder="اسمك الكامل"
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  className={inputCls}
                 />
               </div>
+              <div>
+                <label className={labelCls}>رقم الموبايل *</label>
+                <input
+                  required
+                  inputMode="tel"
+                  placeholder="077..."
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                  className={cn('ltr-num font-mono', inputCls)}
+                />
+              </div>
+            </div>
+
+            {/* Phone Loyalty Progress Callout */}
+            {features.loyalty && (
+              <div
+                className={cn(
+                  'flex items-center gap-2 rounded-xl px-3 py-2 text-[11.5px] font-bold',
+                  loyaltyStatus?.isRewardOrder
+                    ? 'bg-[#EEFBF3] text-[#15803D]'
+                    : isTwoGuys
+                    ? 'bg-[#22503F] text-[#F6EFE4]/90'
+                    : isJoe
+                    ? 'bg-[#FFE6D2]/70 text-[#1A0E0C]'
+                    : 'bg-[#FEF7EC] text-[#B45309]'
+                )}
+              >
+                <Gift size={15} weight="fill" className="shrink-0 text-[var(--brand-accent)]" />
+                <span>
+                  {loyaltyStatus?.isRewardOrder
+                    ? `مبروك! هذا طلبك رقم ${loyaltyStatus.currentOrderNumber} — التوصيل مجاني اليوم`
+                    : loyaltyStatus?.validPhone
+                    ? `برنامج الولاء: هذا طلبك رقم ${loyaltyStatus.currentOrderNumber} (باقي ${loyaltyStatus.ordersUntilReward} طلب للتوصيل المجاني)`
+                    : `كل ${settings.loyaltyEveryNthOrder || 5} طلبات توصيلك مجاني — يُحسب تلقائياً برقم هاتفك`}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Delivery Location vs Pickup */}
+          {effectiveFulfillment === 'delivery' ? (
+            <div className={cn('space-y-2.5 p-3.5', panelCls)}>
+              <label className={labelCls}>
+                {isJoe ? 'وين نوصل طلبك؟ (بغداد)' : 'عنوان التوصيل (بغداد)'}
+              </label>
+
+              {features.mapPicker ? (
+                <Suspense
+                  fallback={
+                    <div className="py-3 text-center text-xs opacity-70">
+                      جاري تجهيز خريطة بغداد...
+                    </div>
+                  }
+                >
+                  <BaghdadLocationPicker
+                    tenantSlug={tenantSlug}
+                    deliveryArea={deliveryArea}
+                    onChangeArea={setDeliveryArea}
+                    gpsLocation={gpsLocation}
+                    onChangeGps={setGpsLocation}
+                    baghdadAreas={baghdadAreas}
+                    deliveryEstimate={deliveryEstimate}
+                    tone={sheetTone}
+                    accentColor={themeAccent}
+                  />
+                </Suspense>
+              ) : (
+                <>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {FALLBACK_AREAS.map((area) => (
+                      <button
+                        key={area}
+                        type="button"
+                        onClick={() => setDeliveryArea(area)}
+                        className={chipBtnCls(deliveryArea === area)}
+                      >
+                        {area}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    required
+                    placeholder="أو اكتب اسم المنطقة..."
+                    value={deliveryArea}
+                    onChange={(e) => setDeliveryArea(e.target.value)}
+                    className={inputCls}
+                  />
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <Button
+                      type="button"
+                      variant={isTwoGuys ? 'forestOutline' : 'outline'}
+                      size="sm"
+                      onClick={handleSimpleGps}
+                    >
+                      <NavigationArrow
+                        size={14}
+                        weight="fill"
+                        className="text-[var(--brand-accent)]"
+                      />
+                      <span>{gpsLocation ? 'تحديث موقع GPS' : 'إرفاق موقعي GPS'}</span>
+                    </Button>
+                    {gpsStatus && (
+                      <span className="text-xs font-semibold text-[#15803D]">{gpsStatus}</span>
+                    )}
+                  </div>
+                  {gpsError && (
+                    <div className="text-[11px] font-semibold text-[#C8281D]">{gpsError}</div>
+                  )}
+                </>
+              )}
 
               <input
                 placeholder="أقرب نقطة دالة / زقاق ودار"
@@ -2064,27 +2783,11 @@ export function CustomerStorefront({
                 className={inputCls}
               />
 
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                <Button
-                  type="button"
-                  variant={isTwoGuys ? 'forestOutline' : 'outline'}
-                  size="sm"
-                  onClick={handleLocateMe}
-                >
-                  <NavigationArrow size={14} weight="fill" className="text-[var(--brand-accent)]" />
-                  <span>{gpsLocation ? 'تحديث موقع GPS' : 'إرفاق موقعي GPS'}</span>
-                </Button>
-                {gpsStatus && (
-                  <span
-                    className={cn(
-                      'text-xs font-semibold',
-                      isTwoGuys ? 'text-[#25B864]' : 'text-[#15803D]'
-                    )}
-                  >
-                    {gpsStatus}
-                  </span>
-                )}
-              </div>
+              {branches.length > 1 && deliveryEstimate?.branch && (
+                <div className="text-[11px] font-semibold opacity-75">
+                  سيُجهّز الطلب من أقرب فرع: <strong>{deliveryEstimate.branch.nameAr}</strong>
+                </div>
+              )}
             </div>
           ) : (
             <div className={cn('space-y-3 p-3.5', panelCls)}>
@@ -2140,6 +2843,63 @@ export function CustomerStorefront({
             </div>
           )}
 
+          {/* Promo Code Box */}
+          {features.promoCodes && (
+            <div className={cn('p-3', panelCls)}>
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Tag
+                    size={15}
+                    className={cn(
+                      'pointer-events-none absolute top-1/2 right-3 -translate-y-1/2',
+                      isTwoGuys ? 'text-[#F6EFE4]/50' : 'text-[#8E8980]'
+                    )}
+                  />
+                  <input
+                    placeholder="عندك كود خصم؟ (مثلاً JAMR15)"
+                    value={promoInput}
+                    onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+                    className={cn(inputCls, 'h-10 pr-9 font-mono text-xs uppercase')}
+                  />
+                </div>
+                {appliedPromo ? (
+                  <Button
+                    type="button"
+                    variant={isTwoGuys ? 'forestOutline' : 'outline'}
+                    size="sm"
+                    onClick={() => {
+                      setAppliedPromo(null);
+                      setPromoInput('');
+                      setPromoError('');
+                    }}
+                  >
+                    إزالة
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant={isTwoGuys ? 'forestPrimary' : 'primary'}
+                    size="sm"
+                    disabled={applyingPromo || !promoInput.trim()}
+                    onClick={handleApplyPromo}
+                  >
+                    {applyingPromo ? '...' : 'تطبيق'}
+                  </Button>
+                )}
+              </div>
+              {appliedPromo && (
+                <div className="mt-1.5 text-[11.5px] font-bold text-[#15803D]">
+                  ✓ {appliedPromo.promo?.labelAr || appliedPromo.messageAr}
+                </div>
+              )}
+              {promoError && (
+                <div className="mt-1.5 text-[11.5px] font-semibold text-[#C8281D]">
+                  {promoError}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Payment */}
           <div>
             <label className={labelCls}>طريقة الدفع</label>
@@ -2175,13 +2935,24 @@ export function CustomerStorefront({
               <span>المجموع الفرعي</span>
               <span className="tabular font-semibold">{formatIQD(subtotal)}</span>
             </div>
+            {effectiveDiscount > 0 && (
+              <div className="flex justify-between font-semibold text-[#15803D]">
+                <span>خصم ({appliedPromo?.promo?.code})</span>
+                <span className="tabular">-{formatIQD(effectiveDiscount)}</span>
+              </div>
+            )}
             <div
               className={cn(
                 'flex justify-between',
                 isTwoGuys ? 'text-[#F6EFE4]/70' : 'text-[#625E58]'
               )}
             >
-              <span>التوصيل</span>
+              <span>
+                التوصيل
+                {deliveryEstimate?.distanceKm !== null && effectiveFulfillment === 'delivery'
+                  ? ` (${deliveryEstimate.distanceKm} كم)`
+                  : ''}
+              </span>
               <span
                 className={cn(
                   'tabular font-semibold',
@@ -2240,6 +3011,9 @@ export function CustomerStorefront({
                 >
                   #{trackedOrder.code}
                 </div>
+                {trackedOrder.branchNameAr && (
+                  <div className="mt-0.5 text-[11px] opacity-75">{trackedOrder.branchNameAr}</div>
+                )}
               </div>
               <span
                 className={cn(
@@ -2304,12 +3078,21 @@ export function CustomerStorefront({
                   : 'divide-[#ECEAE4] border-[#ECEAE4] bg-white'
               )}
             >
-              {trackedOrder.items.map((it, i) => (
-                <div key={i} className="flex justify-between py-2.5 text-xs">
-                  <span className={cn('font-medium', isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]')}>
-                    <strong className="ltr-num ml-1">{it.quantity}×</strong>
-                    {it.nameAr}
-                  </span>
+              {(trackedOrder.items || []).map((it, i) => (
+                <div key={i} className="flex justify-between gap-2 py-2.5 text-xs">
+                  <div>
+                    <span
+                      className={cn('font-medium', isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]')}
+                    >
+                      <strong className="ltr-num ml-1">{it.quantity}×</strong>
+                      {it.nameAr}
+                    </span>
+                    {it.removals?.length > 0 && (
+                      <div className="mt-0.5 text-[11px] text-[#C8281D]">
+                        {it.removals.join(' · ')}
+                      </div>
+                    )}
+                  </div>
                   <span
                     className={cn('tabular font-bold', isTwoGuys ? 'text-[#F6EFE4]' : 'text-[#141413]')}
                   >
@@ -2317,6 +3100,12 @@ export function CustomerStorefront({
                   </span>
                 </div>
               ))}
+              {trackedOrder.discountAmount > 0 && (
+                <div className="flex justify-between py-2 text-xs font-semibold text-[#15803D]">
+                  <span>خصم ({trackedOrder.promoCode})</span>
+                  <span className="tabular">-{formatIQD(trackedOrder.discountAmount)}</span>
+                </div>
+              )}
               <div className="flex justify-between py-3 text-sm font-extrabold">
                 <span className={isTwoGuys ? 'text-[#F6EFE4]/70' : 'text-[#625E58]'}>
                   {PAYMENT_LABELS[trackedOrder.paymentMethod]}
@@ -2330,7 +3119,7 @@ export function CustomerStorefront({
             <div className="grid grid-cols-2 gap-2.5">
               <a
                 href={toWhatsappLink(
-                  storeInfo.phonePrimary,
+                  trackedOrder.branchWhatsappIntl || storeInfo.whatsappIntl || storeInfo.phonePrimary,
                   buildWhatsappOrderText(trackedOrder, storeInfo)
                 )}
                 target="_blank"
@@ -2340,10 +3129,18 @@ export function CustomerStorefront({
                 <WhatsappLogo size={17} weight="fill" />
                 <span>نسخة واتساب</span>
               </a>
-              <Button variant={isTwoGuys ? 'forestOutline' : 'outline'} onClick={onGoAdmin}>
-                <ChefHat size={16} weight="bold" />
-                <span>لوحة الإدارة</span>
-              </Button>
+              <a
+                href={`tel:${storeInfo.phonePrimary}`}
+                className={cn(
+                  'inline-flex h-11 items-center justify-center gap-2 rounded-xl border text-xs font-bold',
+                  isTwoGuys
+                    ? 'border-[#F6EFE4]/15 bg-[#22503F] text-[#F6EFE4]'
+                    : 'border-[#E7E4DE] bg-white text-[#141413]'
+                )}
+              >
+                <Phone size={16} weight="bold" />
+                <span>اتصال بالمطعم</span>
+              </a>
             </div>
 
             <div className="text-center">

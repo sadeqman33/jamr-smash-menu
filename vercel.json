@@ -7,7 +7,7 @@
       "destination": "/api/index.mjs?__route=$1"
     },
     {
-      "source": "/((?!api/|images/|assets/|favicon).*)",
+      "source": "/((?!api/|images/|assets/|favicon|manifest\\.json).*)",
       "destination": "/index.html"
     }
   ]

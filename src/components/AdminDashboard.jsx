@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   Bell,
   BellSlash,
@@ -24,19 +25,35 @@ import {
   UploadSimple,
   Image as ImageIcon,
   Eye,
+  LockSimple,
+  SignOut,
+  QrCode,
+  DownloadSimple,
+  Copy,
+  Megaphone,
+  Tag,
+  Gift,
+  DeviceTabletSpeaker,
+  Crown,
+  X,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { Button, Switch, Tabs, TabsList, TabsTrigger } from './ui/primitives';
 import { cn } from '../lib/cn';
 import {
   apiRequest,
+  BILLING_LABELS,
   formatClock,
+  formatDateShort,
   formatIQD,
   formatTimeAgo,
   ORDER_STATUS_META,
   PAYMENT_LABELS,
+  PLAN_LABELS,
+  playOrderChime,
   toWhatsappLink,
 } from '../lib/api';
+import { formatAttributionLabel } from '../lib/tracking';
 import { compressCover, compressLogo, compressMenuPhoto } from '../lib/imageUpload';
 
 const PICKUP_SLOT_LABELS = {
@@ -151,56 +168,198 @@ function ThemeMiniPreview({ themeId }) {
   );
 }
 
+function PlanLockBanner({ requiredPlanLabel, salesWhatsapp, storeName }) {
+  const msg = `مرحباً فريق مَعزَب (MS Group)، أرغب بترقية مطعم "${storeName}" إلى باقة ${requiredPlanLabel}.`;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#F6D6A4] bg-[#FEF7EC] px-3.5 py-2.5 text-xs">
+      <div className="flex items-center gap-2 font-bold text-[#92400E]">
+        <Crown size={16} weight="fill" className="shrink-0 text-[#B45309]" />
+        <span>هذه الميزة متاحة في باقة {requiredPlanLabel}</span>
+      </div>
+      <a
+        href={toWhatsappLink(salesWhatsapp || '9647704008822', msg)}
+        target="_blank"
+        rel="noreferrer"
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#141413] px-3 text-[11px] font-bold text-white"
+      >
+        <WhatsappLogo size={14} weight="fill" className="text-[#25B864]" />
+        <span>ترقية الباقة</span>
+      </a>
+    </div>
+  );
+}
+
 export function AdminDashboard({
+  tenantSlug = 'jamr',
+  tenantMeta,
+  platform,
+  adminAuthenticated,
+  onLoginSuccess,
+  onLogout,
   storeInfo,
   settings,
-  categories,
-  menu,
-  orders,
+  categories = [],
+  menu = [],
+  orders = [],
   stats,
+  promoCodes = [],
+  branches = [],
   sseConnected,
   soundEnabled,
   onToggleSound,
   onGoStorefront,
   onSyncNow,
 }) {
+  const features = tenantMeta?.features || {};
+
+  // Login Gate State
+  const [pinInput, setPinInput] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
+  const [loginError, setLoginError] = useState('');
+
+  // Tabs & Filters
   const [activeTab, setActiveTab] = useState('orders');
   const [statusFilter, setStatusFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState('all');
   const [busyOrderCode, setBusyOrderCode] = useState('');
 
+  // POS Wake Lock & QR Modal
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const wakeLockSentinelRef = useRef(null);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState('');
+
+  // Menu Editor
   const [priceDrafts, setPriceDrafts] = useState({});
   const [uploadingItemId, setUploadingItemId] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
   const [newItem, setNewItem] = useState({
     nameAr: '',
     nameEn: '',
-    categoryId: 'burgers',
+    categoryId: categories[0]?.id || 'burgers',
     price: 6500,
     description: '',
     badge: 'جديد',
     image: '',
   });
 
+  // Branding & Settings Drafts
   const [brandDraft, setBrandDraft] = useState(storeInfo);
   const [savingBrand, setSavingBrand] = useState(false);
   const [uploadingBrandImg, setUploadingBrandImg] = useState('');
 
   const [settingsDraft, setSettingsDraft] = useState(settings);
+  const [capiTokenDraft, setCapiTokenDraft] = useState('');
+  const [newPinDraft, setNewPinDraft] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingThemeId, setSavingThemeId] = useState('');
+
+  // Promo Codes Manager
+  const [promosDraft, setPromosDraft] = useState(promoCodes);
+  const [newPromo, setNewPromo] = useState({
+    code: '',
+    type: 'percent',
+    value: 15,
+    maxDiscount: 5000,
+    minSubtotal: 10000,
+  });
+
+  // Branches Manager
+  const [branchesDraft, setBranchesDraft] = useState(branches);
+  const [newBranch, setNewBranch] = useState({
+    nameAr: '',
+    addressAr: '',
+    lat: 33.2985,
+    lng: 44.4328,
+    phone: storeInfo?.phonePrimary || '',
+  });
 
   const logoInputRef = useRef(null);
   const coverInputRef = useRef(null);
   const newItemPhotoRef = useRef(null);
 
-  React.useEffect(() => {
+  useEffect(() => {
     setSettingsDraft(settings);
   }, [settings]);
 
-  React.useEffect(() => {
+  useEffect(() => {
     setBrandDraft(storeInfo);
   }, [storeInfo]);
+
+  useEffect(() => {
+    setPromosDraft(promoCodes);
+  }, [promoCodes]);
+
+  useEffect(() => {
+    setBranchesDraft(branches);
+  }, [branches]);
+
+  // Persistent Kitchen Ring: repeats every 4.5s while any order is still 'new'
+  const hasNewOrders = useMemo(() => orders.some((o) => o.status === 'new'), [orders]);
+  useEffect(() => {
+    if (!adminAuthenticated || !soundEnabled || !hasNewOrders) return;
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        playOrderChime(true);
+      }
+    }, 4500);
+    return () => clearInterval(id);
+  }, [adminAuthenticated, soundEnabled, hasNewOrders]);
+
+  // POS Kiosk Screen Wake Lock
+  useEffect(() => {
+    async function acquireLock() {
+      if (!wakeLockActive || !('wakeLock' in navigator)) return;
+      try {
+        wakeLockSentinelRef.current = await navigator.wakeLock.request('screen');
+      } catch {
+        // ignore unsupported/blocked wakeLock
+      }
+    }
+    function handleVis() {
+      if (document.visibilityState === 'visible' && wakeLockActive) acquireLock();
+    }
+    if (wakeLockActive) {
+      acquireLock();
+      document.addEventListener('visibilitychange', handleVis);
+    } else if (wakeLockSentinelRef.current) {
+      wakeLockSentinelRef.current.release().catch(() => {});
+      wakeLockSentinelRef.current = null;
+    }
+    return () => {
+      document.removeEventListener('visibilitychange', handleVis);
+      if (wakeLockSentinelRef.current) {
+        wakeLockSentinelRef.current.release().catch(() => {});
+        wakeLockSentinelRef.current = null;
+      }
+    };
+  }, [wakeLockActive]);
+
+  // Generate print-ready QR code PNG when QR modal opens
+  const publicMenuUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    return `${window.location.origin}/s/${tenantSlug}`;
+  }, [tenantSlug]);
+
+  useEffect(() => {
+    if (!qrModalOpen) return;
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') setQrModalOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [qrModalOpen]);
+
+  useEffect(() => {
+    if (!qrModalOpen || !publicMenuUrl) return;
+    QRCode.toDataURL(publicMenuUrl, {
+      width: 1024,
+      margin: 2,
+      color: { dark: '#141413', light: '#FFFFFF' },
+    })
+      .then(setQrDataUrl)
+      .catch(() => {});
+  }, [qrModalOpen, publicMenuUrl]);
 
   const filteredOrders = useMemo(() => {
     return orders.filter((o) => {
@@ -210,38 +369,71 @@ export function AdminDashboard({
     });
   }, [orders, statusFilter, typeFilter]);
 
-  async function updateOrderStatus(code, status) {
-    setBusyOrderCode(code);
+  const daysUntilExpiry = useMemo(() => {
+    if (!tenantMeta?.expiresAt || tenantMeta?.billingCycle === 'lifetime') return null;
+    const diff = new Date(tenantMeta.expiresAt).getTime() - Date.now();
+    return Math.ceil(diff / (1000 * 60 * 60 * 24));
+  }, [tenantMeta]);
+
+  async function handleAdminLogin(e) {
+    e.preventDefault();
+    setLoginError('');
+    setLoggingIn(true);
     try {
-      await apiRequest(`/api/orders/${code}/status`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
+      await apiRequest(`/api/s/${tenantSlug}/admin/login`, {
+        method: 'POST',
+        body: JSON.stringify({ pin: pinInput }),
       });
-      await onSyncNow?.();
-      toast.success(`#${code} — ${ORDER_STATUS_META[status]?.label}`);
+      setPinInput('');
+      toast.success('تم تسجيل الدخول بنجاح');
+      await onLoginSuccess?.();
     } catch (err) {
-      toast.error(err.message);
+      setLoginError(err.message);
     } finally {
-      setBusyOrderCode('');
+      setLoggingIn(false);
     }
   }
 
+  async function handleAdminLogout() {
+    try {
+      await apiRequest(`/api/s/${tenantSlug}/admin/logout`, { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    onLogout?.();
+    toast.info('تم تسجيل الخروج');
+  }
+
   function printKitchenTicket(order) {
-    const w = window.open('', '_blank', 'width=360,height=560');
+    const w = window.open('', '_blank', 'width=360,height=620');
     if (!w) return;
+    const paper = settings?.thermalPaperWidth === '80mm' ? '80mm' : '58mm';
+    const maxPx = paper === '80mm' ? '300px' : '216px';
     const modeLabel = order.fulfillmentType === 'delivery' ? 'توصيل' : 'استلام';
-    const itemsHtml = order.items
+    const itemsHtml = (order.items || [])
       .map(
         (it) => `
-        <div style="display:flex;justify-content:space-between;margin:6px 0;font-weight:700;">
-          <span>${it.quantity}x ${it.nameAr}</span>
-          <span>${formatIQD(it.lineTotal)}</span>
+        <div style="margin:6px 0;">
+          <div style="display:flex;justify-content:space-between;font-weight:800;font-size:13px;">
+            <span>${it.quantity}× ${it.nameAr}</span>
+            <span>${formatIQD(it.lineTotal)}</span>
+          </div>
+          ${
+            it.modifiers?.length
+              ? `<div style="font-size:11px;font-weight:700;">• ${it.modifiers.map((m) => m.nameAr).join(' / ')}</div>`
+              : ''
+          }
+          ${
+            it.addons?.length
+              ? `<div style="font-size:11px;color:#333;">+ ${it.addons.map((a) => a.nameAr).join('، ')}</div>`
+              : ''
+          }
+          ${
+            it.removals?.length
+              ? `<div style="font-size:12px;font-weight:900;border:1px solid #000;padding:2px 4px;margin-top:2px;">⚠ ${it.removals.join(' · ')}</div>`
+              : ''
+          }
         </div>
-        ${
-          it.addons?.length
-            ? `<div style="font-size:12px;color:#555;">+ ${it.addons.map((a) => a.nameAr).join('، ')}</div>`
-            : ''
-        }
       `
       )
       .join('');
@@ -252,30 +444,46 @@ export function AdminDashboard({
           <meta charset="utf-8" />
           <title>#${order.code}</title>
           <style>
-            body { font-family: Arial, sans-serif; padding: 14px; color: #111; max-width: 300px; margin: auto; }
-            hr { border: none; border-top: 1px dashed #333; margin: 10px 0; }
-            h2, h3 { margin: 4px 0; text-align: center; }
+            @page { size: ${paper} auto; margin: 0; }
+            body { font-family: Arial, sans-serif; padding: 10px; color: #000; max-width: ${maxPx}; margin: auto; font-size: 12px; }
+            hr { border: none; border-top: 1px dashed #000; margin: 8px 0; }
+            h2, h3 { margin: 2px 0; text-align: center; }
           </style>
         </head>
         <body>
-          <h2>${storeInfo.nameEn || 'JAMR'} — ${storeInfo.nameAr || 'جمر'}</h2>
-          <h3 dir="ltr">#${order.code}</h3>
-          <div style="text-align:center;font-size:13px;">${formatClock(order.createdAt)} · ${modeLabel}</div>
+          <h2>${storeInfo.nameAr} ${storeInfo.nameEn ? `— ${storeInfo.nameEn}` : ''}</h2>
+          <h3 dir="ltr" style="font-size:18px;">#${order.code}</h3>
+          <div style="text-align:center;">${formatClock(order.createdAt)} · ${modeLabel}${
+      order.branchNameAr ? ` · ${order.branchNameAr}` : ''
+    }</div>
           <hr/>
-          <div><strong>${order.customerName}</strong> — ${order.customerPhone}</div>
+          <div><strong>${order.customerName}</strong> — <span dir="ltr">${order.customerPhone}</span></div>
           ${
             order.fulfillmentType === 'delivery'
-              ? `<div>${order.deliveryArea} ${order.deliveryLandmark || ''}</div>`
-              : `<div>${PICKUP_SLOT_LABELS[order.pickupSlot] || ''} ${order.carDetails ? `(${order.carDetails})` : ''}</div>`
+              ? `<div>${order.deliveryArea} ${order.deliveryLandmark || ''} ${
+                  order.distanceKm ? `(${order.distanceKm} كم)` : ''
+                }</div>`
+              : `<div>${PICKUP_SLOT_LABELS[order.pickupSlot] || ''} ${
+                  order.carDetails ? `(${order.carDetails})` : ''
+                }</div>`
           }
           <hr/>
           ${itemsHtml}
-          ${order.notes ? `<hr/><div>ملاحظة: ${order.notes}</div>` : ''}
+          ${order.notes ? `<hr/><div style="font-weight:800;">ملاحظة: ${order.notes}</div>` : ''}
           <hr/>
-          <div style="display:flex;justify-content:space-between;font-size:16px;font-weight:900;">
-            <span>المجموع</span>
+          ${
+            order.discountAmount > 0
+              ? `<div style="display:flex;justify-content:space-between;"><span>خصم (${order.promoCode || ''})</span><span>-${formatIQD(order.discountAmount)}</span></div>`
+              : ''
+          }
+          <div style="display:flex;justify-content:space-between;"><span>التوصيل</span><span>${
+            order.deliveryFee === 0 ? 'مجاني' : formatIQD(order.deliveryFee)
+          }</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:900;margin-top:4px;">
+            <span>الإجمالي (${PAYMENT_LABELS[order.paymentMethod] || ''})</span>
             <span>${formatIQD(order.total)}</span>
           </div>
+          <div style="text-align:center;margin-top:10px;font-size:10px;">مَعزَب POS • MS Group</div>
         </body>
       </html>
     `);
@@ -284,9 +492,28 @@ export function AdminDashboard({
     setTimeout(() => w.print(), 200);
   }
 
+  async function updateOrderStatus(order, status) {
+    setBusyOrderCode(order.code);
+    try {
+      await apiRequest(`/api/s/${tenantSlug}/orders/${order.code}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      await onSyncNow?.();
+      toast.success(`#${order.code} — ${ORDER_STATUS_META[status]?.label}`);
+      if (status === 'preparing' && features.thermalPrint && settings?.autoPrintOnAccept) {
+        printKitchenTicket(order);
+      }
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setBusyOrderCode('');
+    }
+  }
+
   async function toggleItemAvailability(item, nextVal) {
     try {
-      await apiRequest(`/api/menu/${item.id}`, {
+      await apiRequest(`/api/s/${tenantSlug}/menu/${item.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ available: nextVal }),
       });
@@ -301,7 +528,7 @@ export function AdminDashboard({
     const nextPrice = Number(priceDrafts[item.id]);
     if (!Number.isFinite(nextPrice) || nextPrice < 250) return;
     try {
-      await apiRequest(`/api/menu/${item.id}`, {
+      await apiRequest(`/api/s/${tenantSlug}/menu/${item.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ price: nextPrice }),
       });
@@ -322,7 +549,7 @@ export function AdminDashboard({
     setUploadingItemId(item.id);
     try {
       const dataUrl = await compressMenuPhoto(file);
-      await apiRequest(`/api/menu/${item.id}`, {
+      await apiRequest(`/api/s/${tenantSlug}/menu/${item.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ image: dataUrl }),
       });
@@ -351,11 +578,11 @@ export function AdminDashboard({
     try {
       const payload = { ...newItem };
       if (!payload.image) delete payload.image;
-      await apiRequest('/api/menu', { method: 'POST', body: JSON.stringify(payload) });
+      await apiRequest(`/api/s/${tenantSlug}/menu`, { method: 'POST', body: JSON.stringify(payload) });
       setNewItem({
         nameAr: '',
         nameEn: '',
-        categoryId: 'burgers',
+        categoryId: categories[0]?.id || 'burgers',
         price: 6500,
         description: '',
         badge: 'جديد',
@@ -372,7 +599,7 @@ export function AdminDashboard({
   async function handleDeleteItem(item) {
     if (!window.confirm(`حذف "${item.nameAr}"؟`)) return;
     try {
-      await apiRequest(`/api/menu/${item.id}`, { method: 'DELETE' });
+      await apiRequest(`/api/s/${tenantSlug}/menu/${item.id}`, { method: 'DELETE' });
       await onSyncNow?.();
       toast.success('تم الحذف');
     } catch (err) {
@@ -383,7 +610,7 @@ export function AdminDashboard({
   async function handleSelectTheme(themeId) {
     setSavingThemeId(themeId);
     try {
-      await apiRequest('/api/settings', {
+      await apiRequest(`/api/s/${tenantSlug}/settings`, {
         method: 'PATCH',
         body: JSON.stringify({ theme: themeId }),
       });
@@ -406,7 +633,9 @@ export function AdminDashboard({
         ...prev,
         [kind === 'logo' ? 'logoImage' : 'coverImage']: dataUrl,
       }));
-      toast.success(kind === 'logo' ? 'تم تجهيز اللوغو — اضغط حفظ الهوية' : 'تم تجهيز الغلاف — اضغط حفظ الهوية');
+      toast.success(
+        kind === 'logo' ? 'تم تجهيز اللوغو — اضغط حفظ الهوية' : 'تم تجهيز الغلاف — اضغط حفظ الهوية'
+      );
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -418,7 +647,7 @@ export function AdminDashboard({
     e.preventDefault();
     setSavingBrand(true);
     try {
-      await apiRequest('/api/store-info', {
+      await apiRequest(`/api/s/${tenantSlug}/store-info`, {
         method: 'PATCH',
         body: JSON.stringify({
           nameAr: brandDraft.nameAr,
@@ -446,20 +675,27 @@ export function AdminDashboard({
     }
   }
 
-  async function handleSaveSettings(e) {
-    e.preventDefault();
+  async function handleSaveSettings(e, extraPayload = {}) {
+    if (e) e.preventDefault();
     setSavingSettings(true);
     try {
-      await apiRequest('/api/settings', {
+      const payload = {
+        ...settingsDraft,
+        deliveryFee: Number(settingsDraft.deliveryFee) || 0,
+        freeDeliveryThreshold: Number(settingsDraft.freeDeliveryThreshold) || 0,
+        loyaltyEveryNthOrder: Number(settingsDraft.loyaltyEveryNthOrder) || 5,
+        ...extraPayload,
+      };
+      if (capiTokenDraft.trim()) payload.capiToken = capiTokenDraft.trim();
+      if (newPinDraft.trim().length >= 4) payload.newAdminPin = newPinDraft.trim();
+      await apiRequest(`/api/s/${tenantSlug}/settings`, {
         method: 'PATCH',
-        body: JSON.stringify({
-          ...settingsDraft,
-          deliveryFee: Number(settingsDraft.deliveryFee) || 0,
-          freeDeliveryThreshold: Number(settingsDraft.freeDeliveryThreshold) || 0,
-        }),
+        body: JSON.stringify(payload),
       });
+      setCapiTokenDraft('');
+      setNewPinDraft('');
       await onSyncNow?.();
-      toast.success('تم حفظ إعدادات التشغيل');
+      toast.success('تم الحفظ بنجاح');
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -469,7 +705,7 @@ export function AdminDashboard({
 
   async function quickToggleOpen(checked) {
     try {
-      await apiRequest('/api/settings', {
+      await apiRequest(`/api/s/${tenantSlug}/settings`, {
         method: 'PATCH',
         body: JSON.stringify({ isOpen: checked }),
       });
@@ -480,20 +716,153 @@ export function AdminDashboard({
     }
   }
 
+  async function handleAddPromo(e) {
+    e.preventDefault();
+    const code = newPromo.code.trim().toUpperCase();
+    if (code.length < 2) return;
+    const labelAr =
+      newPromo.type === 'free_delivery'
+        ? 'توصيل مجاني'
+        : newPromo.type === 'fixed'
+        ? `خصم ${formatIQD(newPromo.value)}`
+        : `خصم ${newPromo.value}%${newPromo.maxDiscount > 0 ? ` (بحد أقصى ${formatIQD(newPromo.maxDiscount)})` : ''}`;
+    const nextList = [
+      ...promosDraft.filter((p) => p.code !== code),
+      { ...newPromo, code, active: true, labelAr },
+    ];
+    setPromosDraft(nextList);
+    setNewPromo({ code: '', type: 'percent', value: 15, maxDiscount: 5000, minSubtotal: 10000 });
+    await handleSaveSettings(null, { promoCodes: nextList });
+  }
+
+  async function handleTogglePromo(code, active) {
+    const nextList = promosDraft.map((p) => (p.code === code ? { ...p, active } : p));
+    setPromosDraft(nextList);
+    await handleSaveSettings(null, { promoCodes: nextList });
+  }
+
+  async function handleDeletePromo(code) {
+    const nextList = promosDraft.filter((p) => p.code !== code);
+    setPromosDraft(nextList);
+    await handleSaveSettings(null, { promoCodes: nextList });
+  }
+
+  async function handleAddBranch(e) {
+    e.preventDefault();
+    if (!newBranch.nameAr.trim()) return;
+    const digits = String(newBranch.phone || storeInfo.phonePrimary).replace(/\D/g, '');
+    const wa = digits.startsWith('0') ? `964${digits.slice(1)}` : digits;
+    const nextBranches = [
+      ...branchesDraft,
+      {
+        id: `br-${Date.now().toString(36)}`,
+        nameAr: newBranch.nameAr.trim(),
+        addressAr: newBranch.addressAr.trim(),
+        coordinates: { lat: Number(newBranch.lat) || 33.3152, lng: Number(newBranch.lng) || 44.3468 },
+        phone: newBranch.phone || storeInfo.phonePrimary,
+        whatsappIntl: wa,
+        active: true,
+      },
+    ];
+    setBranchesDraft(nextBranches);
+    setNewBranch({ nameAr: '', addressAr: '', lat: 33.2985, lng: 44.4328, phone: storeInfo.phonePrimary });
+    await handleSaveSettings(null, { branches: nextBranches });
+  }
+
+  async function handleDeleteBranch(id) {
+    if (branchesDraft.length <= 1) {
+      toast.error('يجب بقاء فرع واحد على الأقل');
+      return;
+    }
+    const nextBranches = branchesDraft.filter((b) => b.id !== id);
+    setBranchesDraft(nextBranches);
+    await handleSaveSettings(null, { branches: nextBranches });
+  }
+
+  // ==================== LOGIN GATE VIEW ====================
+  if (!adminAuthenticated) {
+    return (
+      <div className="grid min-h-dvh place-items-center bg-[#F6F5F3] px-4">
+        <div className="w-full max-w-[400px] rounded-[26px] border border-[#E7E4DE] bg-white p-6 shadow-[0_12px_36px_rgba(20,20,19,0.06)]">
+          <div className="flex flex-col items-center text-center">
+            <div className="h-16 w-16 overflow-hidden rounded-2xl border border-[#ECEAE4] bg-[#141210] shadow-xs">
+              <img
+                src={storeInfo.logoImage}
+                alt={storeInfo.nameAr}
+                className="h-full w-full object-cover"
+              />
+            </div>
+            <div className="mt-3 inline-flex items-center gap-1 rounded-full bg-[#FAF9F7] px-3 py-1 text-[11px] font-bold text-[#625E58] ring-1 ring-[#E7E4DE]">
+              <LockSimple size={12} weight="bold" className="text-[#C8281D]" />
+              <span>لوحة كاشير وإدارة {storeInfo.nameAr}</span>
+            </div>
+            <h1 className="mt-2.5 m-0 text-xl font-extrabold text-[#141413]">
+              أدخل الرمز السري (PIN)
+            </h1>
+            <p className="mt-1 m-0 text-xs text-[#625E58]">
+              محمية بنظام {platform?.nameAr || 'مَعزَب'} • {platform?.parentBrand || 'MS Group'}
+            </p>
+          </div>
+
+          <form onSubmit={handleAdminLogin} className="mt-5 space-y-3">
+            <input
+              type="password"
+              inputMode="numeric"
+              required
+              autoFocus
+              placeholder="الرمز السري (PIN)"
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value)}
+              className={cn(
+                'h-12 w-full rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] px-4 text-center text-base font-bold outline-none focus:border-[#141413] focus:bg-white',
+                pinInput ? 'ltr-num font-mono text-lg tracking-[0.25em]' : 'tracking-normal'
+              )}
+            />
+            {loginError && (
+              <div className="rounded-xl border border-[#FECACA] bg-[#FDF2F1] px-3 py-2 text-center text-xs font-bold text-[#C8281D]">
+                {loginError}
+              </div>
+            )}
+            <Button type="submit" variant="brand" size="lg" className="w-full" disabled={loggingIn}>
+              <LockSimple size={17} weight="bold" />
+              <span>{loggingIn ? 'جاري التحقق...' : 'دخول للوحة الإدارة'}</span>
+            </Button>
+          </form>
+
+          {tenantSlug === 'jamr' && (
+            <div className="mt-3 rounded-xl bg-[#FAF9F7] px-3 py-2 text-center text-[11px] text-[#625E58]">
+              رمز التجربة للنسخة النموذجية: <strong className="font-mono text-[#141413]">2026</strong>
+            </div>
+          )}
+
+          <div className="mt-4 text-center">
+            <button
+              type="button"
+              onClick={onGoStorefront}
+              className="text-xs font-semibold text-[#625E58] underline underline-offset-4 hover:text-[#141413]"
+            >
+              العودة إلى منيو الزبائن
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const currentTheme = settings.theme || 'clean';
 
   return (
-    <div className="min-h-dvh bg-[#F6F5F3] pb-12">
+    <div className="min-h-dvh overflow-x-hidden bg-[#F6F5F3] pb-12">
       {/* Sticky POS White Header */}
       <header className="sticky top-0 z-30 border-b border-[#E7E4DE] bg-white">
-        <div className="mx-auto flex h-14 max-w-[920px] items-center justify-between gap-2 px-4">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="h-9 w-9 shrink-0 overflow-hidden rounded-xl border border-[#ECEAE4] bg-[#141210]">
+        <div className="mx-auto flex h-14 max-w-[960px] items-center justify-between gap-2 px-3 sm:px-4">
+          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+            <div className="h-8 w-8 shrink-0 overflow-hidden rounded-xl border border-[#ECEAE4] bg-[#141210] sm:h-9 sm:w-9">
               <img src={storeInfo.logoImage} alt={storeInfo.nameEn} className="h-full w-full object-cover" />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-sm font-extrabold text-[#141413]">
-                <span className="truncate">إدارة {storeInfo.nameAr}</span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-[13px] font-extrabold text-[#141413] sm:text-sm">
+                <span className="truncate">{storeInfo.nameAr}</span>
                 <span
                   className={cn(
                     'h-2 w-2 shrink-0 rounded-full',
@@ -501,14 +870,44 @@ export function AdminDashboard({
                   )}
                 />
               </div>
-              <div className="whitespace-nowrap text-[11px] text-[#8E8980]">
-                {sseConnected ? 'متصل مباشر' : 'جاري الاتصال...'}
+              <div className="truncate text-[10.5px] text-[#8E8980] sm:text-[11px]">
+                {PLAN_LABELS[tenantMeta?.plan] || 'مَعزَب'} · {sseConnected ? 'مباشر' : 'اتصال...'}
               </div>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <div className="flex items-center gap-1.5 rounded-full border border-[#E7E4DE] bg-[#FAF9F7] px-2 py-1">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+            {/* POS Screen Wake Lock Toggle (visible on mobile + desktop) */}
+            <button
+              type="button"
+              onClick={() => {
+                setWakeLockActive((v) => !v);
+                toast.info(!wakeLockActive ? 'وضع شاشة الكاشير: الشاشة تبقى مضاءة' : 'تم إيقاف قفل الإضاءة');
+              }}
+              aria-label="وضع شاشة الكاشير POS"
+              title="وضع شاشة جهاز الكاشير POS (منع انطفاء الشاشة)"
+              className={cn(
+                'inline-flex h-8 w-8 items-center justify-center gap-1 rounded-xl border text-xs font-bold sm:h-9 sm:w-auto sm:px-2.5',
+                wakeLockActive
+                  ? 'border-[#15803D] bg-[#EEFBF3] text-[#15803D]'
+                  : 'border-[#E7E4DE] bg-white text-[#625E58]'
+              )}
+            >
+              <DeviceTabletSpeaker size={16} weight={wakeLockActive ? 'fill' : 'bold'} />
+              <span className="hidden sm:inline">POS</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setQrModalOpen(true)}
+              aria-label="باركود QR وروابط الإعلانات"
+              title="باركود QR وروابط الإعلانات"
+              className="grid h-8 w-8 place-items-center rounded-xl border border-[#E7E4DE] bg-white text-[#141413] sm:h-9 sm:w-9"
+            >
+              <QrCode size={17} weight="bold" />
+            </button>
+
+            <div className="flex items-center gap-1 rounded-full border border-[#E7E4DE] bg-[#FAF9F7] px-1.5 py-1 sm:px-2">
               <span className="hidden text-[11px] font-semibold text-[#625E58] sm:inline">
                 {settings.isOpen ? 'مفتوح' : 'مغلق'}
               </span>
@@ -523,20 +922,98 @@ export function AdminDashboard({
               type="button"
               onClick={onToggleSound}
               aria-label="صوت التنبيه"
-              className="grid h-9 w-9 place-items-center rounded-xl border border-[#E7E4DE] bg-white text-[#141413]"
+              className={cn(
+                'grid h-8 w-8 place-items-center rounded-xl border sm:h-9 sm:w-9',
+                hasNewOrders && soundEnabled
+                  ? 'border-[#C8281D] bg-[#FDF2F1] text-[#C8281D] animate-pulse'
+                  : 'border-[#E7E4DE] bg-white text-[#141413]'
+              )}
             >
-              {soundEnabled ? <Bell size={18} weight="fill" className="text-[#C8281D]" /> : <BellSlash size={18} />}
+              {soundEnabled ? (
+                <Bell size={17} weight="fill" className="text-[#C8281D]" />
+              ) : (
+                <BellSlash size={17} />
+              )}
             </button>
 
-            <Button variant="primary" size="sm" onClick={onGoStorefront}>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={onGoStorefront}
+              aria-label="عرض منيو الزبائن"
+              title="عرض منيو الزبائن"
+              className="h-8 w-8 p-0 sm:h-9 sm:w-auto sm:px-3"
+            >
               <Bag size={15} weight="bold" />
-              <span>المنيو</span>
+              <span className="hidden sm:inline">المنيو</span>
             </Button>
+
+            <button
+              type="button"
+              onClick={handleAdminLogout}
+              aria-label="تسجيل خروج"
+              title="تسجيل خروج"
+              className="grid h-8 w-8 place-items-center rounded-xl border border-[#E7E4DE] bg-white text-[#625E58] hover:text-[#C8281D] sm:h-9 sm:w-9"
+            >
+              <SignOut size={16} weight="bold" />
+            </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-[920px] px-4 pt-4">
+      <main className="mx-auto max-w-[960px] px-4 pt-4">
+        {/* Plan & Expiry Status Strip */}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E7E4DE] bg-white px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#141413] px-2.5 py-0.5 text-[11px] font-bold text-white">
+              <Crown size={12} weight="fill" className="text-[#F5A623]" />
+              <span>{PLAN_LABELS[tenantMeta?.plan] || 'مَعزَب'}</span>
+            </span>
+            <span className="text-[#625E58]">
+              ({BILLING_LABELS[tenantMeta?.billingCycle] || 'شهري'})
+            </span>
+            {tenantMeta?.expiresAt && tenantMeta?.billingCycle !== 'lifetime' && (
+              <span
+                className={cn(
+                  'font-semibold',
+                  daysUntilExpiry !== null && daysUntilExpiry <= 7
+                    ? 'text-[#C8281D]'
+                    : 'text-[#625E58]'
+                )}
+              >
+                · ينتهي في {formatDateShort(tenantMeta.expiresAt)}
+                {daysUntilExpiry !== null && daysUntilExpiry <= 7
+                  ? ` (متبقي ${Math.max(0, daysUntilExpiry)} يوم)`
+                  : ''}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setQrModalOpen(true)}
+              className="inline-flex items-center gap-1 font-bold text-[#141413] underline underline-offset-4"
+            >
+              <QrCode size={14} weight="bold" />
+              <span>QR وروابط الإعلانات</span>
+            </button>
+            {daysUntilExpiry !== null && daysUntilExpiry <= 7 && (
+              <a
+                href={toWhatsappLink(
+                  platform?.salesWhatsapp || '9647704008822',
+                  `مرحباً، أريد تجديد اشتراك مطعم ${storeInfo.nameAr} (${tenantSlug}).`
+                )}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-lg bg-[#15803D] px-2.5 py-1 text-[11px] font-bold text-white"
+              >
+                تجديد الآن
+              </a>
+            )}
+          </div>
+        </div>
+
         {/* 2x2 POS KPI Cards */}
         <section className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           <div className="rounded-2xl border border-[#E7E4DE] bg-white p-3.5">
@@ -575,13 +1052,24 @@ export function AdminDashboard({
           </div>
         </section>
 
-        {/* Radix Tabs Navigation */}
+        {/* Radix Tabs Navigation (4 Tabs — fits 390px cleanly with zero horizontal overflow) */}
         <div className="mb-4">
           <Tabs value={activeTab} onValueChange={setActiveTab}>
-            <TabsList>
-              <TabsTrigger value="orders">الطلبات ({orders.length})</TabsTrigger>
-              <TabsTrigger value="menu">المنيو ({menu.length})</TabsTrigger>
-              <TabsTrigger value="branding">الهوية والتصميم</TabsTrigger>
+            <TabsList className="grid w-full grid-cols-4 gap-0.5">
+              <TabsTrigger value="orders" className="px-1 text-[11px] sm:px-3 sm:text-[13px]">
+                الطلبات ({orders.length})
+              </TabsTrigger>
+              <TabsTrigger value="menu" className="px-1 text-[11px] sm:px-3 sm:text-[13px]">
+                المنيو ({menu.length})
+              </TabsTrigger>
+              <TabsTrigger value="branding" className="px-1 text-[11px] sm:px-3 sm:text-[13px]">
+                <span className="sm:hidden">الهوية</span>
+                <span className="hidden sm:inline">الهوية والتصميم</span>
+              </TabsTrigger>
+              <TabsTrigger value="marketing" className="px-1 text-[11px] sm:px-3 sm:text-[13px]">
+                <span className="sm:hidden">التسويق</span>
+                <span className="hidden sm:inline">التسويق والفروع</span>
+              </TabsTrigger>
             </TabsList>
           </Tabs>
         </div>
@@ -638,202 +1126,261 @@ export function AdminDashboard({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {filteredOrders.map((order) => {
-                const meta = ORDER_STATUS_META[order.status] || ORDER_STATUS_META.new;
-                const isBusy = busyOrderCode === order.code;
-                const waText = `مرحباً ${order.customerName}، حالة طلبك #${order.code} من ${storeInfo.nameAr}: ${meta.label}`;
+            {filteredOrders.length === 0 ? (
+              <div className="rounded-2xl border border-[#E7E4DE] bg-white p-8 text-center text-sm text-[#8E8980]">
+                لا توجد طلبات مطابقة لهذا الفلتر حالياً
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {filteredOrders.map((order) => {
+                  const meta = ORDER_STATUS_META[order.status] || ORDER_STATUS_META.new;
+                  const isBusy = busyOrderCode === order.code;
+                  const attrLabel = formatAttributionLabel(order.attribution);
+                  const waText = `مرحباً ${order.customerName}، حالة طلبك #${order.code} من ${storeInfo.nameAr}: ${meta.label}`;
 
-                return (
-                  <article
-                    key={order.code}
-                    className="relative overflow-hidden rounded-2xl border border-[#E7E4DE] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
-                  >
-                    <span
-                      className="absolute inset-y-0 right-0 w-1"
-                      style={{ backgroundColor: meta.barColor }}
-                    />
+                  return (
+                    <article
+                      key={order.code}
+                      className="relative overflow-hidden rounded-2xl border border-[#E7E4DE] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+                    >
+                      <span
+                        className="absolute inset-y-0 right-0 w-1"
+                        style={{ backgroundColor: meta.barColor }}
+                      />
 
-                    {/* Top Header */}
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="ltr-num font-mono text-base font-bold text-[#141413]">
-                          #{order.code}
-                        </span>
-                        <span className="inline-flex items-center gap-1 rounded-md bg-[#F1EFEA] px-2 py-0.5 text-[11px] font-semibold text-[#141413]">
-                          {order.fulfillmentType === 'delivery' ? (
-                            <>
-                              <Moped size={13} weight="bold" />
-                              <span>توصيل</span>
-                            </>
-                          ) : (
-                            <>
-                              <Storefront size={13} weight="bold" />
-                              <span>استلام</span>
-                            </>
+                      {/* Top Header */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="ltr-num font-mono text-base font-bold text-[#141413]">
+                            #{order.code}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-md bg-[#F1EFEA] px-2 py-0.5 text-[11px] font-semibold text-[#141413]">
+                            {order.fulfillmentType === 'delivery' ? (
+                              <>
+                                <Moped size={13} weight="bold" />
+                                <span>توصيل</span>
+                              </>
+                            ) : (
+                              <>
+                                <Storefront size={13} weight="bold" />
+                                <span>استلام</span>
+                              </>
+                            )}
+                          </span>
+                          {attrLabel && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-[#EEF2FF] px-2 py-0.5 text-[10.5px] font-bold text-[#3730A3]">
+                              <Megaphone size={11} weight="fill" />
+                              <span>{attrLabel}</span>
+                            </span>
                           )}
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[11px] text-[#8E8980]">
-                          <Clock size={12} />
-                          {formatTimeAgo(order.createdAt)}
-                        </span>
-                      </div>
-
-                      <span className={cn('rounded-full border px-2.5 py-0.5 text-[11px] font-bold', meta.badgeClass)}>
-                        {meta.short}
-                      </span>
-                    </div>
-
-                    {/* Customer Block */}
-                    <div className="mt-3 flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold text-[#141413]">{order.customerName}</div>
-                        <div className="mt-0.5 flex items-center gap-1 text-xs text-[#625E58]">
-                          {order.fulfillmentType === 'delivery' ? (
-                            <>
-                              <MapPin size={13} weight="fill" className="shrink-0 text-[#C8281D]" />
-                              <span className="truncate">
-                                {order.deliveryArea}
-                                {order.deliveryLandmark ? ` · ${order.deliveryLandmark}` : ''}
-                              </span>
-                            </>
-                          ) : (
-                            <>
-                              <span>{PICKUP_SLOT_LABELS[order.pickupSlot] || 'أقرب وقت'}</span>
-                              {order.pickupStyle === 'curbside' && (
-                                <span className="inline-flex items-center gap-1 font-semibold text-[#141413]">
-                                  · <Car size={13} weight="bold" /> {order.carDetails || 'للسيارة'}
-                                </span>
-                              )}
-                            </>
-                          )}
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[#8E8980]">
+                            <Clock size={12} />
+                            {formatTimeAgo(order.createdAt)}
+                          </span>
                         </div>
+
+                        <span
+                          className={cn(
+                            'rounded-full border px-2.5 py-0.5 text-[11px] font-bold',
+                            meta.badgeClass
+                          )}
+                        >
+                          {meta.short}
+                        </span>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <a
-                          href={`tel:${order.customerPhone}`}
-                          aria-label="اتصال"
-                          className="grid h-9 w-9 place-items-center rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-[#141413]"
-                        >
-                          <Phone size={16} weight="bold" />
-                        </a>
-                        <a
-                          href={toWhatsappLink(order.customerPhone, waText)}
-                          target="_blank"
-                          rel="noreferrer"
-                          aria-label="واتساب"
-                          className="grid h-9 w-9 place-items-center rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-[#15803D]"
-                        >
-                          <WhatsappLogo size={17} weight="fill" />
-                        </a>
-                        {order.gpsLocation && (
-                          <a
-                            href={`https://maps.google.com/?q=${order.gpsLocation.lat},${order.gpsLocation.lng}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label="موقع GPS"
-                            className="grid h-9 w-9 place-items-center rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-[#C8281D]"
-                          >
-                            <ArrowSquareOut size={16} weight="bold" />
-                          </a>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Items Receipt Box */}
-                    <div className="mt-3 divide-y divide-[#ECEAE4] rounded-xl border border-[#ECEAE4] bg-[#FAF9F7] px-3">
-                      {order.items.map((it, i) => (
-                        <div key={i} className="flex justify-between gap-2 py-2 text-xs">
-                          <div>
-                            <strong className="ltr-num ml-1.5 text-[#C8281D]">{it.quantity}×</strong>
-                            <span className="font-semibold text-[#141413]">{it.nameAr}</span>
-                            {it.addons?.length > 0 && (
-                              <div className="mt-0.5 text-[11px] text-[#625E58]">
-                                + {it.addons.map((a) => a.nameAr).join('، ')}
-                              </div>
+                      {/* Customer Block */}
+                      <div className="mt-3 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-bold text-[#141413]">
+                              {order.customerName}
+                            </span>
+                            {order.loyaltyFreeDelivery && (
+                              <span className="inline-flex items-center gap-0.5 rounded-md bg-[#EEFBF3] px-1.5 py-0.5 text-[10px] font-bold text-[#15803D]">
+                                <Gift size={11} weight="fill" />
+                                <span>ولاء</span>
+                              </span>
                             )}
                           </div>
-                          <span className="tabular font-bold text-[#141413]">{formatIQD(it.lineTotal)}</span>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-[#625E58]">
+                            {order.fulfillmentType === 'delivery' ? (
+                              <>
+                                <MapPin size={13} weight="fill" className="shrink-0 text-[#C8281D]" />
+                                <span className="truncate">
+                                  {order.deliveryArea}
+                                  {order.deliveryLandmark ? ` · ${order.deliveryLandmark}` : ''}
+                                  {order.distanceKm ? ` (${order.distanceKm} كم)` : ''}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span>{PICKUP_SLOT_LABELS[order.pickupSlot] || 'أقرب وقت'}</span>
+                                {order.pickupStyle === 'curbside' && (
+                                  <span className="inline-flex items-center gap-1 font-semibold text-[#141413]">
+                                    · <Car size={13} weight="bold" /> {order.carDetails || 'للسيارة'}
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
+                          {order.branchNameAr && branches.length > 1 && (
+                            <div className="mt-0.5 text-[11px] font-semibold text-[#8E8980]">
+                              الفرع: {order.branchNameAr}
+                            </div>
+                          )}
                         </div>
-                      ))}
-                      <div className="flex items-center justify-between py-2.5 text-xs">
-                        <span className="text-[#625E58]">{PAYMENT_LABELS[order.paymentMethod]}</span>
-                        <span className="tabular text-sm font-extrabold text-[#141413]">
-                          {formatIQD(order.total)}
-                        </span>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <a
+                            href={`tel:${order.customerPhone}`}
+                            aria-label="اتصال"
+                            className="grid h-9 w-9 place-items-center rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-[#141413]"
+                          >
+                            <Phone size={16} weight="bold" />
+                          </a>
+                          <a
+                            href={toWhatsappLink(order.customerPhone, waText)}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label="واتساب"
+                            className="grid h-9 w-9 place-items-center rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-[#15803D]"
+                          >
+                            <WhatsappLogo size={17} weight="fill" />
+                          </a>
+                          {order.gpsLocation && (
+                            <a
+                              href={`https://maps.google.com/?q=${order.gpsLocation.lat},${order.gpsLocation.lng}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              aria-label="موقع GPS"
+                              className="grid h-9 w-9 place-items-center rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-[#C8281D]"
+                            >
+                              <ArrowSquareOut size={16} weight="bold" />
+                            </a>
+                          )}
+                        </div>
                       </div>
-                    </div>
 
-                    {order.notes && (
-                      <div className="mt-2.5 rounded-xl bg-[#FEF7EC] px-3 py-2 text-xs font-medium text-[#92400E]">
-                        ملاحظة: {order.notes}
+                      {/* Items Receipt Box */}
+                      <div className="mt-3 divide-y divide-[#ECEAE4] rounded-xl border border-[#ECEAE4] bg-[#FAF9F7] px-3">
+                        {(order.items || []).map((it, i) => (
+                          <div key={i} className="flex justify-between gap-2 py-2 text-xs">
+                            <div>
+                              <strong className="ltr-num ml-1.5 text-[#C8281D]">{it.quantity}×</strong>
+                              <span className="font-semibold text-[#141413]">{it.nameAr}</span>
+                              {it.modifiers?.length > 0 && (
+                                <div className="mt-0.5 text-[11px] font-semibold text-[#141413]/80">
+                                  • {it.modifiers.map((m) => m.nameAr).join(' / ')}
+                                </div>
+                              )}
+                              {it.addons?.length > 0 && (
+                                <div className="mt-0.5 text-[11px] text-[#625E58]">
+                                  + {it.addons.map((a) => a.nameAr).join('، ')}
+                                </div>
+                              )}
+                              {it.removals?.length > 0 && (
+                                <div className="mt-0.5 inline-block rounded bg-[#FDF2F1] px-1.5 py-0.5 text-[11px] font-extrabold text-[#C8281D]">
+                                  {it.removals.join(' · ')}
+                                </div>
+                              )}
+                            </div>
+                            <span className="tabular font-bold text-[#141413]">
+                              {formatIQD(it.lineTotal)}
+                            </span>
+                          </div>
+                        ))}
+                        {order.discountAmount > 0 && (
+                          <div className="flex items-center justify-between py-1.5 text-xs font-bold text-[#15803D]">
+                            <span>كود خصم ({order.promoCode})</span>
+                            <span className="tabular">-{formatIQD(order.discountAmount)}</span>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between py-2.5 text-xs">
+                          <span className="text-[#625E58]">
+                            {PAYMENT_LABELS[order.paymentMethod]}
+                            {order.deliveryFee > 0 ? ` · توصيل ${formatIQD(order.deliveryFee)}` : ''}
+                          </span>
+                          <span className="tabular text-sm font-extrabold text-[#141413]">
+                            {formatIQD(order.total)}
+                          </span>
+                        </div>
                       </div>
-                    )}
 
-                    {/* Action Row */}
-                    <div className="mt-3 flex items-center gap-2">
-                      {order.status === 'new' && (
-                        <Button
-                          variant="brand"
-                          className="flex-1"
-                          disabled={isBusy}
-                          onClick={() => updateOrderStatus(order.code, 'preparing')}
-                        >
-                          <Flame size={16} weight="fill" />
-                          <span>قبول وبدء التحضير</span>
-                        </Button>
+                      {order.notes && (
+                        <div className="mt-2.5 rounded-xl bg-[#FEF7EC] px-3 py-2 text-xs font-medium text-[#92400E]">
+                          ملاحظة: {order.notes}
+                        </div>
                       )}
 
-                      {order.status === 'preparing' && (
-                        <Button
-                          variant="success"
-                          className="flex-1"
-                          disabled={isBusy}
-                          onClick={() => updateOrderStatus(order.code, 'ready')}
-                        >
-                          <Moped size={16} weight="bold" />
-                          <span>{order.fulfillmentType === 'delivery' ? 'طلع للتوصيل' : 'جاهز للاستلام'}</span>
-                        </Button>
-                      )}
+                      {/* Action Row */}
+                      <div className="mt-3 flex items-center gap-2">
+                        {order.status === 'new' && (
+                          <Button
+                            variant="brand"
+                            className="flex-1"
+                            disabled={isBusy}
+                            onClick={() => updateOrderStatus(order, 'preparing')}
+                          >
+                            <Flame size={16} weight="fill" />
+                            <span>قبول وبدء التحضير</span>
+                          </Button>
+                        )}
 
-                      {order.status === 'ready' && (
-                        <Button
-                          variant="primary"
-                          className="flex-1"
-                          disabled={isBusy}
-                          onClick={() => updateOrderStatus(order.code, 'completed')}
-                        >
-                          <CheckCircle size={16} weight="fill" />
-                          <span>تم التسليم</span>
-                        </Button>
-                      )}
+                        {order.status === 'preparing' && (
+                          <Button
+                            variant="success"
+                            className="flex-1"
+                            disabled={isBusy}
+                            onClick={() => updateOrderStatus(order, 'ready')}
+                          >
+                            <Moped size={16} weight="bold" />
+                            <span>
+                              {order.fulfillmentType === 'delivery' ? 'طلع للتوصيل' : 'جاهز للاستلام'}
+                            </span>
+                          </Button>
+                        )}
 
-                      <Button
-                        variant="outline"
-                        size="icon"
-                        onClick={() => printKitchenTicket(order)}
-                        aria-label="طباعة"
-                      >
-                        <Printer size={17} weight="bold" />
-                      </Button>
+                        {order.status === 'ready' && (
+                          <Button
+                            variant="primary"
+                            className="flex-1"
+                            disabled={isBusy}
+                            onClick={() => updateOrderStatus(order, 'completed')}
+                          >
+                            <CheckCircle size={16} weight="fill" />
+                            <span>تم التسليم</span>
+                          </Button>
+                        )}
 
-                      {['new', 'preparing'].includes(order.status) && (
-                        <Button
-                          variant="dangerOutline"
-                          size="icon"
-                          disabled={isBusy}
-                          onClick={() => updateOrderStatus(order.code, 'cancelled')}
-                          aria-label="إلغاء"
-                        >
-                          <XCircle size={17} weight="bold" />
-                        </Button>
-                      )}
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                        {features.thermalPrint && (
+                          <Button
+                            variant="outline"
+                            size="icon"
+                            onClick={() => printKitchenTicket(order)}
+                            aria-label="طباعة حرارية"
+                          >
+                            <Printer size={17} weight="bold" />
+                          </Button>
+                        )}
+
+                        {['new', 'preparing'].includes(order.status) && (
+                          <Button
+                            variant="dangerOutline"
+                            size="icon"
+                            disabled={isBusy}
+                            onClick={() => updateOrderStatus(order, 'cancelled')}
+                            aria-label="إلغاء"
+                          >
+                            <XCircle size={17} weight="bold" />
+                          </Button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -954,11 +1501,7 @@ export function AdminDashboard({
                       title="تغيير صورة الصنف"
                       className="group relative h-16 w-16 shrink-0 cursor-pointer overflow-hidden rounded-xl border border-[#ECEAE4] bg-[#F1EFEA]"
                     >
-                      <img
-                        src={item.image}
-                        alt={item.nameAr}
-                        className="h-full w-full object-cover"
-                      />
+                      <img src={item.image} alt={item.nameAr} className="h-full w-full object-cover" />
                       <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100">
                         <Camera size={18} weight="bold" />
                       </span>
@@ -1026,7 +1569,7 @@ export function AdminDashboard({
         {/* ==================== TAB 3: WHITE-LABEL BRANDING & THEME STUDIO ==================== */}
         {activeTab === 'branding' && (
           <div className="space-y-4">
-            {/* Section A: Theme Picker */}
+            {/* Theme Picker */}
             <section className="rounded-2xl border border-[#E7E4DE] bg-white p-4">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1089,7 +1632,7 @@ export function AdminDashboard({
               </div>
             </section>
 
-            {/* Section B: White-Label Visual Identity & Logo */}
+            {/* White-Label Visual Identity & Logo */}
             <form
               onSubmit={handleSaveBrand}
               className="space-y-4 rounded-2xl border border-[#E7E4DE] bg-white p-4"
@@ -1103,12 +1646,11 @@ export function AdminDashboard({
                     الهوية البصرية واللوغو (White-Label Studio)
                   </h2>
                   <div className="text-[11.5px] text-[#8E8980]">
-                    خصّص الاسم واللوغو وصورة الغلاف واللون الأساسي لأي مطعم
+                    خصّص الاسم واللوغو وصورة الغلاف واللون الأساسي لمطعمك
                   </div>
                 </div>
               </div>
 
-              {/* Logo & Cover Uploaders */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="flex items-center gap-3 rounded-2xl border border-[#ECEAE4] bg-[#FAF9F7] p-3">
                   <div className="h-18 w-18 shrink-0 overflow-hidden rounded-2xl border border-[#E7E4DE] bg-[#141210]">
@@ -1175,7 +1717,6 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              {/* Primary Accent Color Picker */}
               <div className="rounded-2xl border border-[#ECEAE4] bg-[#FAF9F7] p-3.5">
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-[#141413]">اللون الأساسي للعلامة</span>
@@ -1222,7 +1763,6 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              {/* Brand Text Fields */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-[#625E58]">اسم المطعم (عربي)</label>
@@ -1250,7 +1790,7 @@ export function AdminDashboard({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">الشعار التسويقي (Tagline)</label>
+                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">الشعار التسويقي</label>
                   <input
                     value={brandDraft.tagline || ''}
                     onChange={(e) => setBrandDraft({ ...brandDraft, tagline: e.target.value })}
@@ -1258,7 +1798,7 @@ export function AdminDashboard({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">رقم الهاتف / الاتصال</label>
+                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">رقم الهاتف</label>
                   <input
                     value={brandDraft.phonePrimary || ''}
                     onChange={(e) => setBrandDraft({ ...brandDraft, phonePrimary: e.target.value })}
@@ -1298,7 +1838,7 @@ export function AdminDashboard({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">رابط الخريطة (Google Maps)</label>
+                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">رابط الخريطة</label>
                   <input
                     value={brandDraft.mapsUrl || ''}
                     onChange={(e) => setBrandDraft({ ...brandDraft, mapsUrl: e.target.value })}
@@ -1312,22 +1852,22 @@ export function AdminDashboard({
                 <span>{savingBrand ? 'جاري حفظ الهوية...' : 'حفظ الهوية'}</span>
               </Button>
             </form>
+          </div>
+        )}
 
-            {/* Section C: Operational Settings */}
+        {/* ==================== TAB 4: MARKETING, PROMOS, POS, BRANCHES & SECURITY ==================== */}
+        {activeTab === 'marketing' && (
+          <div className="space-y-4">
+            {/* Operational, Delivery Distance, POS Print & PIN Settings */}
             <form
-              onSubmit={handleSaveSettings}
+              onSubmit={(e) => handleSaveSettings(e)}
               className="space-y-4 rounded-2xl border border-[#E7E4DE] bg-white p-4"
             >
-              <div className="text-sm font-extrabold text-[#141413]">إعدادات التشغيل والتوصيل</div>
+              <div className="text-sm font-extrabold text-[#141413]">
+                إعدادات التشغيل، التوصيل، وجهاز الكاشير POS
+              </div>
 
               <div className="divide-y divide-[#ECEAE4]">
-                <div className="flex items-center justify-between py-2.5">
-                  <span className="text-sm font-semibold text-[#141413]">استقبال الطلبات (المطعم مفتوح)</span>
-                  <Switch
-                    checked={settingsDraft.isOpen}
-                    onCheckedChange={(v) => setSettingsDraft({ ...settingsDraft, isOpen: v })}
-                  />
-                </div>
                 <div className="flex items-center justify-between py-2.5">
                   <span className="text-sm font-semibold text-[#141413]">تفعيل التوصيل</span>
                   <Switch
@@ -1344,9 +1884,28 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">رسوم التوصيل (د.ع)</label>
+                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                    طريقة تسعير التوصيل
+                  </label>
+                  <select
+                    disabled={!features.distancePricing}
+                    value={features.distancePricing ? settingsDraft.deliveryPricingMode || 'distance' : 'flat'}
+                    onChange={(e) =>
+                      setSettingsDraft({ ...settingsDraft, deliveryPricingMode: e.target.value })
+                    }
+                    className="h-11 w-full rounded-xl border border-[#E7E4DE] bg-white px-3 text-sm outline-none disabled:opacity-60"
+                  >
+                    <option value="distance">تلقائي حسب المسافة (كم)</option>
+                    <option value="flat">سعر توصيل ثابت</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                    رسوم التوصيل الثابتة (د.ع)
+                  </label>
                   <input
                     type="number"
                     step={250}
@@ -1355,8 +1914,11 @@ export function AdminDashboard({
                     className="ltr-num h-11 w-full rounded-xl border border-[#E7E4DE] px-3 font-mono text-sm outline-none focus:border-[#141413]"
                   />
                 </div>
+
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">مجاني فوق (د.ع)</label>
+                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                    توصيل مجاني فوق (د.ع)
+                  </label>
                   <input
                     type="number"
                     step={500}
@@ -1369,23 +1931,429 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#625E58]">نطاق التوصيل</label>
-                <input
-                  value={settingsDraft.deliveryZoneNote}
-                  onChange={(e) => setSettingsDraft({ ...settingsDraft, deliveryZoneNote: e.target.value })}
-                  className="h-11 w-full rounded-xl border border-[#E7E4DE] px-3 text-sm outline-none focus:border-[#141413]"
+              {/* POS Thermal Printer Settings */}
+              {features.thermalPrint ? (
+                <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#ECEAE4] bg-[#FAF9F7] p-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                      مقاس ورق الطابعة الحرارية (POS)
+                    </label>
+                    <select
+                      value={settingsDraft.thermalPaperWidth || '58mm'}
+                      onChange={(e) =>
+                        setSettingsDraft({ ...settingsDraft, thermalPaperWidth: e.target.value })
+                      }
+                      className="h-10 w-full rounded-xl border border-[#E7E4DE] bg-white px-3 text-xs font-bold outline-none"
+                    >
+                      <option value="58mm">58mm (أجهزة كاشير محمولة شبيهة توترز / Sunmi)</option>
+                      <option value="80mm">80mm (طابعات كاشير مكتبية كبيرة)</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-4 sm:pt-5">
+                    <span className="text-xs font-bold text-[#141413]">
+                      طباعة التذكرة تلقائياً عند قبول الطلب
+                    </span>
+                    <Switch
+                      checked={Boolean(settingsDraft.autoPrintOnAccept)}
+                      onCheckedChange={(v) =>
+                        setSettingsDraft({ ...settingsDraft, autoPrintOnAccept: v })
+                      }
+                    />
+                  </div>
+                </div>
+              ) : (
+                <PlanLockBanner
+                  requiredPlanLabel="مَعزَب عَزيمة"
+                  salesWhatsapp={platform?.salesWhatsapp}
+                  storeName={storeInfo.nameAr}
                 />
+              )}
+
+              {/* Marketing Pixels & CAPI */}
+              <div className="space-y-3 border-t border-[#ECEAE4] pt-4">
+                <div className="text-sm font-extrabold text-[#141413]">
+                  بكسلات الإعلانات وتتبع المبيعات (Meta / TikTok)
+                </div>
+
+                {!features.pixels ? (
+                  <PlanLockBanner
+                    requiredPlanLabel="مَعزَب عَزيمة"
+                    salesWhatsapp={platform?.salesWhatsapp}
+                    storeName={storeInfo.nameAr}
+                  />
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                        Meta Pixel ID
+                      </label>
+                      <input
+                        placeholder="مثلاً 1843019853632410"
+                        value={settingsDraft.metaPixelId || ''}
+                        onChange={(e) =>
+                          setSettingsDraft({ ...settingsDraft, metaPixelId: e.target.value })
+                        }
+                        className="ltr-num h-11 w-full rounded-xl border border-[#E7E4DE] px-3 font-mono text-sm outline-none focus:border-[#141413]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                        TikTok Pixel ID
+                      </label>
+                      <input
+                        placeholder="مثلاً CXXXXXXXXXXXXX"
+                        value={settingsDraft.tiktokPixelId || ''}
+                        onChange={(e) =>
+                          setSettingsDraft({ ...settingsDraft, tiktokPixelId: e.target.value })
+                        }
+                        className="ltr-num h-11 w-full rounded-xl border border-[#E7E4DE] px-3 font-mono text-sm outline-none focus:border-[#141413]"
+                      />
+                    </div>
+
+                    {features.capi ? (
+                      <div className="sm:col-span-2">
+                        <div className="mb-1 flex items-center justify-between">
+                          <label className="text-xs font-semibold text-[#625E58]">
+                            Meta Conversions API Access Token (سيرفر)
+                          </label>
+                          {settings?.hasCapiToken && (
+                            <span className="rounded-md bg-[#EEFBF3] px-2 py-0.5 text-[10.5px] font-bold text-[#15803D]">
+                              مربوط ومفعّل ✓
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          type="password"
+                          placeholder={
+                            settings?.hasCapiToken
+                              ? '•••••••• (اتركه فارغاً للإبقاء على التوكن الحالي)'
+                              : 'الصق رمز الوصول من Meta Events Manager'
+                          }
+                          value={capiTokenDraft}
+                          onChange={(e) => setCapiTokenDraft(e.target.value)}
+                          className="ltr-num h-11 w-full rounded-xl border border-[#E7E4DE] px-3 font-mono text-xs outline-none focus:border-[#141413]"
+                        />
+                      </div>
+                    ) : (
+                      <div className="sm:col-span-2">
+                        <PlanLockBanner
+                          requiredPlanLabel="دِيوان المَعزَب (تتبع سيرفر Meta CAPI)"
+                          salesWhatsapp={platform?.salesWhatsapp}
+                          storeName={storeInfo.nameAr}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Loyalty & Security PIN */}
+              <div className="grid grid-cols-1 gap-3 border-t border-[#ECEAE4] pt-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                    نظام الولاء (توصيل مجاني كل X طلبات)
+                  </label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={20}
+                    disabled={!features.loyalty}
+                    value={settingsDraft.loyaltyEveryNthOrder || 5}
+                    onChange={(e) =>
+                      setSettingsDraft({ ...settingsDraft, loyaltyEveryNthOrder: e.target.value })
+                    }
+                    className="ltr-num h-11 w-full rounded-xl border border-[#E7E4DE] px-3 font-mono text-sm outline-none disabled:opacity-50"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-[#625E58]">
+                    تغيير الرمز السري للوحة الإدارة (PIN جديد)
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    placeholder="اتركه فارغاً بدون تغيير (4 خانات+)"
+                    value={newPinDraft}
+                    onChange={(e) => setNewPinDraft(e.target.value)}
+                    className="ltr-num h-11 w-full rounded-xl border border-[#E7E4DE] px-3 font-mono text-sm outline-none focus:border-[#141413]"
+                  />
+                </div>
               </div>
 
               <Button type="submit" variant="primary" size="lg" className="w-full" disabled={savingSettings}>
                 <FloppyDisk size={17} weight="bold" />
-                <span>{savingSettings ? 'جاري الحفظ...' : 'حفظ إعدادات التشغيل'}</span>
+                <span>{savingSettings ? 'جاري الحفظ...' : 'حفظ جميع الإعدادات'}</span>
               </Button>
             </form>
+
+            {/* Promo Codes Manager */}
+            <section className="space-y-3 rounded-2xl border border-[#E7E4DE] bg-white p-4">
+              <div className="flex items-center gap-2 text-sm font-extrabold text-[#141413]">
+                <Tag size={17} weight="bold" className="text-[#C8281D]" />
+                <span>أكواد الخصم لحملات الإعلانات والمؤثرين</span>
+              </div>
+
+              {!features.promoCodes ? (
+                <PlanLockBanner
+                  requiredPlanLabel="مَعزَب عَزيمة"
+                  salesWhatsapp={platform?.salesWhatsapp}
+                  storeName={storeInfo.nameAr}
+                />
+              ) : (
+                <>
+                  <form onSubmit={handleAddPromo} className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                    <input
+                      required
+                      placeholder="الكود (مثل JAMR20)"
+                      value={newPromo.code}
+                      onChange={(e) => setNewPromo({ ...newPromo, code: e.target.value.toUpperCase() })}
+                      className="ltr-num h-10 rounded-xl border border-[#E7E4DE] px-3 font-mono text-xs uppercase outline-none"
+                    />
+                    <select
+                      value={newPromo.type}
+                      onChange={(e) => setNewPromo({ ...newPromo, type: e.target.value })}
+                      className="h-10 rounded-xl border border-[#E7E4DE] bg-white px-2 text-xs font-semibold outline-none"
+                    >
+                      <option value="percent">نسبة %</option>
+                      <option value="fixed">مبلغ ثابت د.ع</option>
+                      <option value="free_delivery">توصيل مجاني</option>
+                    </select>
+                    <input
+                      type="number"
+                      placeholder="القيمة"
+                      disabled={newPromo.type === 'free_delivery'}
+                      value={newPromo.value}
+                      onChange={(e) => setNewPromo({ ...newPromo, value: Number(e.target.value) })}
+                      className="ltr-num h-10 rounded-xl border border-[#E7E4DE] px-3 font-mono text-xs outline-none disabled:opacity-45"
+                    />
+                    <input
+                      type="number"
+                      placeholder="الحد الأقصى للخصم"
+                      disabled={newPromo.type !== 'percent'}
+                      value={newPromo.maxDiscount}
+                      onChange={(e) => setNewPromo({ ...newPromo, maxDiscount: Number(e.target.value) })}
+                      className="ltr-num h-10 rounded-xl border border-[#E7E4DE] px-3 font-mono text-xs outline-none disabled:opacity-45"
+                    />
+                    <Button type="submit" variant="brand" size="sm" className="col-span-2 h-10 sm:col-span-1">
+                      <Plus size={14} weight="bold" />
+                      <span>إضافة</span>
+                    </Button>
+                  </form>
+
+                  <div className="divide-y divide-[#ECEAE4] rounded-xl border border-[#ECEAE4]">
+                    {promosDraft.map((p) => (
+                      <div key={p.code} className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
+                        <div>
+                          <span className="ltr-num font-mono text-sm font-extrabold text-[#141413]">
+                            {p.code}
+                          </span>
+                          <span className="mr-2 text-[#625E58]">{p.labelAr}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Switch
+                            checked={p.active !== false}
+                            onCheckedChange={(v) => handleTogglePromo(p.code, v)}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePromo(p.code)}
+                            className="grid h-8 w-8 place-items-center rounded-lg text-[#8E8980] hover:bg-[#FDF2F1] hover:text-[#C8281D]"
+                          >
+                            <Trash size={15} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {promosDraft.length === 0 && (
+                      <div className="p-3 text-center text-xs text-[#8E8980]">لا توجد أكواد خصم بعد</div>
+                    )}
+                  </div>
+                </>
+              )}
+            </section>
+
+            {/* Multi-Branch & Customers CSV Export */}
+            <section className="space-y-3 rounded-2xl border border-[#E7E4DE] bg-white p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-extrabold text-[#141413]">
+                  <Storefront size={17} weight="bold" className="text-[#C8281D]" />
+                  <span>الفروع وقاعدة بيانات الزبائن</span>
+                </div>
+
+                {features.customerCsvExport && (
+                  <a
+                    href={`/api/s/${tenantSlug}/customers.csv`}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#15803D] px-3 text-xs font-bold text-white"
+                  >
+                    <DownloadSimple size={15} weight="bold" />
+                    <span>تصدير أرقام الزبائن (CSV)</span>
+                  </a>
+                )}
+              </div>
+
+              {features.maxBranches <= 1 ? (
+                <PlanLockBanner
+                  requiredPlanLabel="دِيوان المَعزَب (تعدد الفروع وتصدير الزبائن)"
+                  salesWhatsapp={platform?.salesWhatsapp}
+                  storeName={storeInfo.nameAr}
+                />
+              ) : (
+                <>
+                  <div className="divide-y divide-[#ECEAE4] rounded-xl border border-[#ECEAE4]">
+                    {branchesDraft.map((br) => (
+                      <div key={br.id} className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
+                        <div>
+                          <div className="font-bold text-[#141413]">{br.nameAr}</div>
+                          <div className="text-[#625E58]">
+                            {br.addressAr} · <span className="ltr-num font-mono">{br.phone}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBranch(br.id)}
+                          className="grid h-8 w-8 place-items-center rounded-lg text-[#8E8980] hover:bg-[#FDF2F1] hover:text-[#C8281D]"
+                        >
+                          <Trash size={15} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <form onSubmit={handleAddBranch} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      required
+                      placeholder="اسم الفرع الجديد (مثلاً فرع الكرادة)"
+                      value={newBranch.nameAr}
+                      onChange={(e) => setNewBranch({ ...newBranch, nameAr: e.target.value })}
+                      className="h-10 rounded-xl border border-[#E7E4DE] px-3 text-xs outline-none"
+                    />
+                    <input
+                      placeholder="العنوان (مثلاً الكرادة داخل)"
+                      value={newBranch.addressAr}
+                      onChange={(e) => setNewBranch({ ...newBranch, addressAr: e.target.value })}
+                      className="h-10 rounded-xl border border-[#E7E4DE] px-3 text-xs outline-none"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="number"
+                        step="0.0001"
+                        placeholder="Lat"
+                        value={newBranch.lat}
+                        onChange={(e) => setNewBranch({ ...newBranch, lat: e.target.value })}
+                        className="ltr-num h-10 rounded-xl border border-[#E7E4DE] px-3 font-mono text-xs outline-none"
+                      />
+                      <input
+                        type="number"
+                        step="0.0001"
+                        placeholder="Lng"
+                        value={newBranch.lng}
+                        onChange={(e) => setNewBranch({ ...newBranch, lng: e.target.value })}
+                        className="ltr-num h-10 rounded-xl border border-[#E7E4DE] px-3 font-mono text-xs outline-none"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        placeholder="واتساب الفرع"
+                        value={newBranch.phone}
+                        onChange={(e) => setNewBranch({ ...newBranch, phone: e.target.value })}
+                        className="ltr-num h-10 flex-1 rounded-xl border border-[#E7E4DE] px-3 font-mono text-xs outline-none"
+                      />
+                      <Button type="submit" variant="primary" size="sm" className="h-10">
+                        <Plus size={14} weight="bold" />
+                        <span>إضافة فرع</span>
+                      </Button>
+                    </div>
+                  </form>
+                </>
+              )}
+            </section>
           </div>
         )}
       </main>
+
+      {/* ==================== QR CODE & AD DEEP-LINKS MODAL ==================== */}
+      {qrModalOpen && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+        >
+          <div className="w-full max-w-[420px] rounded-[24px] bg-white p-5 text-[#141413] shadow-2xl">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="m-0 text-base font-extrabold">باركود QR وروابط الإعلانات</h3>
+                <p className="m-0 text-[11.5px] text-[#8E8980]">
+                  جاهز للطباعة على الطاولات والباكجينج وبايو الإنستغرام
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="إغلاق نافذة QR"
+                onClick={() => setQrModalOpen(false)}
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[#F6F5F3] text-[#625E58]"
+              >
+                <X size={18} weight="bold" />
+              </button>
+            </div>
+
+            <div className="my-4 flex flex-col items-center rounded-2xl border border-[#ECEAE4] bg-[#FAF9F7] p-4">
+              {qrDataUrl ? (
+                <img
+                  src={qrDataUrl}
+                  alt="QR Code"
+                  className="h-52 w-52 rounded-xl border border-[#E7E4DE] bg-white p-2"
+                />
+              ) : (
+                <div className="grid h-52 w-52 place-items-center text-xs text-[#8E8980]">
+                  جاري توليد الـ QR...
+                </div>
+              )}
+              <div className="ltr-num mt-2 font-mono text-xs font-bold text-[#141413]">
+                {publicMenuUrl}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {qrDataUrl && (
+                <a
+                  href={qrDataUrl}
+                  download={`${tenantSlug}-menu-qr.png`}
+                  className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#141413] text-xs font-bold text-white"
+                >
+                  <DownloadSimple size={16} weight="bold" />
+                  <span>تحميل QR عالي الدقة (PNG للطباعة)</span>
+                </a>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(publicMenuUrl);
+                  toast.success('تم نسخ رابط البايو');
+                }}
+                className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#E7E4DE] bg-white text-xs font-bold text-[#141413]"
+              >
+                <Copy size={15} weight="bold" />
+                <span>نسخ رابط بايو الإنستغرام</span>
+              </button>
+
+              {menu[0] && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const offerLink = `${publicMenuUrl}?offer=${menu[0].id}&utm_source=ig&utm_medium=paid`;
+                    navigator.clipboard?.writeText(offerLink);
+                    toast.success(`تم نسخ رابط إعلان "${menu[0].nameAr}"`);
+                  }}
+                  className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] text-xs font-bold text-[#625E58]"
+                >
+                  <Megaphone size={15} weight="bold" className="text-[#C8281D]" />
+                  <span>نسخ رابط إعلان مباشر ({menu[0].nameAr})</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

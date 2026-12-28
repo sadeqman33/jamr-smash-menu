@@ -1,9 +1,16 @@
 import { neon } from '@neondatabase/serverless';
-import { INITIAL_STORE } from '../server/seed.mjs';
+import { INITIAL_PLATFORM_CONFIG, INITIAL_STORE } from '../server/seed.mjs';
+import {
+  hashSecret,
+  isTenantExpired,
+  normalizePlatformConfig,
+  normalizeTenantData,
+} from '../server/core.mjs';
+import { handleApiRequest } from '../server/apiRouter.mjs';
 
 let sqlClient = null;
-let tableReady = false;
-let memoryFallback = null;
+let schemaReady = false;
+let memoryDb = null;
 
 function getSql() {
   const connStr = process.env.DATABASE_URL || process.env.POSTGRES_URL;
@@ -12,432 +19,477 @@ function getSql() {
   return sqlClient;
 }
 
-const VALID_THEMES = ['clean', 'joeburger', 'twoguys'];
-const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
-
-function isSafeImageRef(val, maxLen) {
-  if (typeof val !== 'string') return false;
-  const trimmed = val.trim();
-  if (!trimmed || trimmed.length > maxLen) return false;
-  return (
-    trimmed.startsWith('/images/') ||
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('data:image/')
-  );
+function getMemoryDb() {
+  if (!memoryDb) {
+    const initialData = normalizeTenantData(structuredClone(INITIAL_STORE));
+    const initialOrders = structuredClone(INITIAL_STORE.orders || []);
+    memoryDb = {
+      platform: structuredClone(INITIAL_PLATFORM_CONFIG),
+      superPassHash: hashSecret(process.env.SUPER_ADMIN_PASSWORD || 'ms2026'),
+      tenants: {
+        jamr: {
+          meta: {
+            slug: 'jamr',
+            customDomain: '',
+            plan: 'diwan',
+            billingCycle: 'lifetime',
+            status: 'active',
+            expiresAt: null,
+            adminPinHash: hashSecret(process.env.ADMIN_PASSWORD || '2026'),
+          },
+          data: initialData,
+        },
+      },
+      ordersByTenant: {
+        jamr: initialOrders,
+      },
+    };
+  }
+  return memoryDb;
 }
 
-function normalizeState(state) {
-  if (!state || typeof state !== 'object') return structuredClone(INITIAL_STORE);
-  state.storeInfo = { ...INITIAL_STORE.storeInfo, ...(state.storeInfo || {}) };
-  state.settings = { ...INITIAL_STORE.settings, ...(state.settings || {}) };
-  if (!VALID_THEMES.includes(state.settings.theme)) state.settings.theme = 'clean';
-  if (!HEX_COLOR_RE.test(state.storeInfo.accentColor || '')) {
-    state.storeInfo.accentColor = INITIAL_STORE.storeInfo.accentColor;
+function mergeLegacyJamrIntoFresh(legacyData) {
+  const fresh = normalizeTenantData(structuredClone(INITIAL_STORE));
+  if (!legacyData || typeof legacyData !== 'object') return fresh;
+
+  const merged = normalizeTenantData(legacyData);
+  // Keep any existing custom storeInfo, theme, menu, and settings while ensuring new P1 items/categories exist
+  const existingCatIds = new Set(merged.categories.map((c) => c.id));
+  for (const cat of fresh.categories) {
+    if (!existingCatIds.has(cat.id)) merged.categories.push(cat);
   }
-  return state;
+  const existingMenuIds = new Set(merged.menu.map((m) => m.id));
+  for (const m of fresh.menu) {
+    const found = merged.menu.find((x) => x.id === m.id);
+    if (found) {
+      if (!Array.isArray(found.removableIngredients)) {
+        found.removableIngredients = m.removableIngredients || [];
+      }
+      if (m.crossSell && found.crossSell === undefined) found.crossSell = true;
+    } else if (m.crossSell && !existingMenuIds.has(m.id)) {
+      merged.menu.push(m);
+    }
+  }
+  return merged;
 }
 
-async function loadState() {
-  const sql = getSql();
-  if (!sql) {
-    if (!memoryFallback) memoryFallback = structuredClone(INITIAL_STORE);
-    return normalizeState(memoryFallback);
-  }
+async function ensureNeonSchema(sql) {
+  if (schemaReady) return;
+  await sql`
+    CREATE TABLE IF NOT EXISTS maazab_platform (
+      id TEXT PRIMARY KEY,
+      data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS maazab_tenants (
+      slug TEXT PRIMARY KEY,
+      custom_domain TEXT NOT NULL DEFAULT '',
+      plan TEXT NOT NULL DEFAULT 'dhiyafa',
+      billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+      status TEXT NOT NULL DEFAULT 'active',
+      expires_at TIMESTAMPTZ,
+      admin_pin_hash TEXT NOT NULL,
+      data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS maazab_orders (
+      id TEXT PRIMARY KEY,
+      tenant_slug TEXT NOT NULL,
+      code TEXT NOT NULL,
+      request_id TEXT,
+      customer_phone TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'new',
+      total INTEGER NOT NULL DEFAULT 0,
+      data JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`
+    CREATE INDEX IF NOT EXISTS idx_maazab_orders_tenant_created
+    ON maazab_orders (tenant_slug, created_at DESC)
+  `;
+  await sql`
+    CREATE INDEX IF NOT EXISTS idx_maazab_orders_tenant_phone
+    ON maazab_orders (tenant_slug, customer_phone)
+  `;
+  await sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_maazab_orders_req
+    ON maazab_orders (tenant_slug, request_id)
+    WHERE request_id IS NOT NULL
+  `;
 
-  if (!tableReady) {
+  // Seed platform row if missing
+  const platRows = await sql`SELECT data FROM maazab_platform WHERE id = 'main' LIMIT 1`;
+  if (!platRows.length) {
+    const initPlat = {
+      platform: INITIAL_PLATFORM_CONFIG,
+      superPassHash: hashSecret(process.env.SUPER_ADMIN_PASSWORD || 'ms2026'),
+    };
     await sql`
-      CREATE TABLE IF NOT EXISTS jamr_state (
-        id TEXT PRIMARY KEY,
-        data JSONB NOT NULL,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
+      INSERT INTO maazab_platform (id, data, updated_at)
+      VALUES ('main', ${JSON.stringify(initPlat)}::jsonb, NOW())
+      ON CONFLICT (id) DO NOTHING
     `;
-    tableReady = true;
   }
 
-  const rows = await sql`SELECT data FROM jamr_state WHERE id = 'main' LIMIT 1`;
-  if (rows.length > 0 && rows[0].data) {
-    return normalizeState(rows[0].data);
+  // Seed or migrate 'jamr' flagship demo tenant seamlessly without losing any legacy jamr_state data
+  const jamrRows = await sql`SELECT slug FROM maazab_tenants WHERE slug = 'jamr' LIMIT 1`;
+  if (!jamrRows.length) {
+    let legacy = null;
+    try {
+      const legRows = await sql`SELECT data FROM jamr_state WHERE id = 'main' LIMIT 1`;
+      if (legRows.length && legRows[0].data) legacy = legRows[0].data;
+    } catch {
+      // jamr_state table may not exist on fresh DB
+    }
+
+    const jamrData = mergeLegacyJamrIntoFresh(legacy);
+    const pinHash = hashSecret(process.env.ADMIN_PASSWORD || '2026');
+    await sql`
+      INSERT INTO maazab_tenants (slug, custom_domain, plan, billing_cycle, status, expires_at, admin_pin_hash, data, updated_at)
+      VALUES ('jamr', '', 'diwan', 'lifetime', 'active', NULL, ${pinHash}, ${JSON.stringify(jamrData)}::jsonb, NOW())
+      ON CONFLICT (slug) DO NOTHING
+    `;
+
+    const legacyOrders = Array.isArray(legacy?.orders) ? legacy.orders : INITIAL_STORE.orders || [];
+    for (const o of legacyOrders) {
+      const id = `jamr::${o.code}`;
+      await sql`
+        INSERT INTO maazab_orders (id, tenant_slug, code, request_id, customer_phone, status, total, data, created_at, updated_at)
+        VALUES (
+          ${id},
+          'jamr',
+          ${o.code},
+          ${o.requestId || null},
+          ${String(o.customerPhone || '')},
+          ${o.status || 'new'},
+          ${Math.round(Number(o.total || 0))},
+          ${JSON.stringify(o)}::jsonb,
+          ${o.createdAt || new Date().toISOString()}::timestamptz,
+          ${o.updatedAt || new Date().toISOString()}::timestamptz
+        )
+        ON CONFLICT (id) DO NOTHING
+      `;
+    }
   }
 
-  const seed = structuredClone(INITIAL_STORE);
-  await sql`
-    INSERT INTO jamr_state (id, data, updated_at)
-    VALUES ('main', ${JSON.stringify(seed)}::jsonb, NOW())
-    ON CONFLICT (id) DO NOTHING
-  `;
-  return normalizeState(seed);
+  schemaReady = true;
 }
 
-async function saveState(state) {
-  const sql = getSql();
-  if (!sql) {
-    memoryFallback = state;
-    return;
-  }
-  await sql`
-    INSERT INTO jamr_state (id, data, updated_at)
-    VALUES ('main', ${JSON.stringify(state)}::jsonb, NOW())
-    ON CONFLICT (id) DO UPDATE
-      SET data = EXCLUDED.data,
-          updated_at = NOW()
-  `;
-}
-
-function computeStats(db) {
-  const validOrders = db.orders.filter((o) => o.status !== 'cancelled');
-  const totalRevenue = validOrders.reduce((sum, o) => sum + Number(o.total || 0), 0);
-  const newCount = db.orders.filter((o) => o.status === 'new').length;
-  const preparingCount = db.orders.filter((o) => o.status === 'preparing').length;
-  const readyCount = db.orders.filter((o) => o.status === 'ready').length;
-  const completedCount = db.orders.filter((o) => o.status === 'completed').length;
-  const deliveryCount = validOrders.filter((o) => o.fulfillmentType === 'delivery').length;
-  const pickupCount = validOrders.filter((o) => o.fulfillmentType === 'pickup').length;
-
+function createNeonAdapter(sql) {
   return {
-    totalOrders: db.orders.length,
-    activeOrders: newCount + preparingCount + readyCount,
-    newCount,
-    preparingCount,
-    readyCount,
-    completedCount,
-    deliveryCount,
-    pickupCount,
-    totalRevenue,
-    avgOrderValue: validOrders.length ? Math.round(totalRevenue / validOrders.length) : 0,
+    hasDb: true,
+
+    async getPlatform() {
+      await ensureNeonSchema(sql);
+      const rows = await sql`SELECT data FROM maazab_platform WHERE id = 'main' LIMIT 1`;
+      const raw = rows[0]?.data || {};
+      return {
+        platform: normalizePlatformConfig(raw.platform),
+        superPassHash: raw.superPassHash || hashSecret(process.env.SUPER_ADMIN_PASSWORD || 'ms2026'),
+      };
+    },
+
+    async savePlatform({ platform, superPassHash }) {
+      await ensureNeonSchema(sql);
+      const doc = { platform, superPassHash };
+      await sql`
+        INSERT INTO maazab_platform (id, data, updated_at)
+        VALUES ('main', ${JSON.stringify(doc)}::jsonb, NOW())
+        ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()
+      `;
+    },
+
+    async findTenantSlugByDomain(host) {
+      if (!host) return null;
+      await ensureNeonSchema(sql);
+      const rows = await sql`
+        SELECT slug FROM maazab_tenants
+        WHERE LOWER(custom_domain) = ${host.toLowerCase()} AND custom_domain <> ''
+        LIMIT 1
+      `;
+      return rows[0]?.slug || null;
+    },
+
+    async getTenant(slug) {
+      await ensureNeonSchema(sql);
+      const rows = await sql`SELECT * FROM maazab_tenants WHERE slug = ${slug} LIMIT 1`;
+      if (!rows.length) return null;
+      const r = rows[0];
+      return {
+        meta: {
+          slug: r.slug,
+          customDomain: r.custom_domain || '',
+          plan: r.plan,
+          billingCycle: r.billing_cycle || 'monthly',
+          status: r.status || 'active',
+          expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : null,
+          adminPinHash: r.admin_pin_hash,
+        },
+        data: normalizeTenantData(r.data),
+      };
+    },
+
+    async createTenant(meta, data) {
+      await ensureNeonSchema(sql);
+      await sql`
+        INSERT INTO maazab_tenants (slug, custom_domain, plan, billing_cycle, status, expires_at, admin_pin_hash, data, updated_at)
+        VALUES (
+          ${meta.slug},
+          ${meta.customDomain || ''},
+          ${meta.plan},
+          ${meta.billingCycle || 'monthly'},
+          ${meta.status || 'active'},
+          ${meta.expiresAt || null},
+          ${meta.adminPinHash},
+          ${JSON.stringify(data)}::jsonb,
+          NOW()
+        )
+      `;
+    },
+
+    async saveTenantMeta(slug, meta) {
+      await ensureNeonSchema(sql);
+      await sql`
+        UPDATE maazab_tenants
+        SET custom_domain = ${meta.customDomain || ''},
+            plan = ${meta.plan},
+            billing_cycle = ${meta.billingCycle || 'monthly'},
+            status = ${meta.status || 'active'},
+            expires_at = ${meta.expiresAt || null},
+            admin_pin_hash = ${meta.adminPinHash},
+            updated_at = NOW()
+        WHERE slug = ${slug}
+      `;
+    },
+
+    async saveTenantData(slug, data) {
+      await ensureNeonSchema(sql);
+      await sql`
+        UPDATE maazab_tenants
+        SET data = ${JSON.stringify(data)}::jsonb, updated_at = NOW()
+        WHERE slug = ${slug}
+      `;
+    },
+
+    async deleteTenant(slug) {
+      await ensureNeonSchema(sql);
+      await sql`DELETE FROM maazab_orders WHERE tenant_slug = ${slug}`;
+      const rows = await sql`DELETE FROM maazab_tenants WHERE slug = ${slug} RETURNING slug`;
+      return rows.length > 0;
+    },
+
+    async listTenantsWithMetrics() {
+      await ensureNeonSchema(sql);
+      const tRows = await sql`SELECT * FROM maazab_tenants ORDER BY updated_at DESC`;
+      const mRows = await sql`
+        SELECT tenant_slug,
+               COUNT(*)::int AS order_count,
+               COALESCE(SUM(CASE WHEN status <> 'cancelled' THEN total ELSE 0 END), 0)::bigint AS revenue
+        FROM maazab_orders
+        GROUP BY tenant_slug
+      `;
+      const metricMap = new Map(mRows.map((m) => [m.tenant_slug, m]));
+      return tRows.map((r) => {
+        const d = normalizeTenantData(r.data);
+        const m = metricMap.get(r.slug);
+        const meta = {
+          slug: r.slug,
+          customDomain: r.custom_domain || '',
+          plan: r.plan,
+          billingCycle: r.billing_cycle || 'monthly',
+          status: r.status || 'active',
+          expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : null,
+        };
+        return {
+          ...meta,
+          isExpired: isTenantExpired(meta),
+          nameAr: d.storeInfo.nameAr,
+          nameEn: d.storeInfo.nameEn,
+          phonePrimary: d.storeInfo.phonePrimary,
+          logoImage: d.storeInfo.logoImage,
+          theme: d.settings.theme,
+          orderCount: Number(m?.order_count || 0),
+          revenue: Number(m?.revenue || 0),
+        };
+      });
+    },
+
+    async incrementOrderSeq(slug) {
+      await ensureNeonSchema(sql);
+      const rows = await sql`
+        UPDATE maazab_tenants
+        SET data = jsonb_set(
+              data,
+              '{nextOrderSeq}',
+              to_jsonb(COALESCE((data->>'nextOrderSeq')::int, 101) + 1)
+            ),
+            updated_at = NOW()
+        WHERE slug = ${slug}
+        RETURNING (data->>'nextOrderSeq')::int AS next_seq
+      `;
+      return Math.max(101, Number(rows[0]?.next_seq || 102) - 1);
+    },
+
+    async listOrders(slug) {
+      await ensureNeonSchema(sql);
+      const rows = await sql`
+        SELECT data FROM maazab_orders
+        WHERE tenant_slug = ${slug}
+        ORDER BY created_at DESC
+        LIMIT 300
+      `;
+      return rows.map((r) => r.data);
+    },
+
+    async getOrderByCode(slug, code) {
+      await ensureNeonSchema(sql);
+      const rows = await sql`
+        SELECT data FROM maazab_orders
+        WHERE tenant_slug = ${slug} AND UPPER(code) = ${code.toUpperCase()}
+        LIMIT 1
+      `;
+      return rows[0]?.data || null;
+    },
+
+    async getOrderByRequestId(slug, requestId) {
+      await ensureNeonSchema(sql);
+      const rows = await sql`
+        SELECT data FROM maazab_orders
+        WHERE tenant_slug = ${slug} AND request_id = ${requestId}
+        LIMIT 1
+      `;
+      return rows[0]?.data || null;
+    },
+
+    async insertOrder(slug, order) {
+      await ensureNeonSchema(sql);
+      const id = `${slug}::${order.code}`;
+      await sql`
+        INSERT INTO maazab_orders (id, tenant_slug, code, request_id, customer_phone, status, total, data, created_at, updated_at)
+        VALUES (
+          ${id},
+          ${slug},
+          ${order.code},
+          ${order.requestId || null},
+          ${String(order.customerPhone || '')},
+          ${order.status},
+          ${Math.round(Number(order.total || 0))},
+          ${JSON.stringify(order)}::jsonb,
+          ${order.createdAt}::timestamptz,
+          ${order.updatedAt}::timestamptz
+        )
+        ON CONFLICT (id) DO NOTHING
+      `;
+    },
+
+    async updateOrderStatus(slug, code, status) {
+      await ensureNeonSchema(sql);
+      const existing = await this.getOrderByCode(slug, code);
+      if (!existing) return null;
+      const updated = { ...existing, status, updatedAt: new Date().toISOString() };
+      await sql`
+        UPDATE maazab_orders
+        SET status = ${status},
+            data = ${JSON.stringify(updated)}::jsonb,
+            updated_at = NOW()
+        WHERE tenant_slug = ${slug} AND UPPER(code) = ${code.toUpperCase()}
+      `;
+      return updated;
+    },
   };
 }
 
-function sendJson(res, status, data) {
-  res.statusCode = status;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store, max-age=0');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.end(JSON.stringify(data));
+function createMemoryAdapter() {
+  const mem = getMemoryDb();
+  return {
+    hasDb: false,
+    async getPlatform() {
+      return { platform: normalizePlatformConfig(mem.platform), superPassHash: mem.superPassHash };
+    },
+    async savePlatform({ platform, superPassHash }) {
+      mem.platform = platform;
+      mem.superPassHash = superPassHash;
+    },
+    async findTenantSlugByDomain(host) {
+      if (!host) return null;
+      const entry = Object.values(mem.tenants).find(
+        (t) => t.meta.customDomain && t.meta.customDomain.toLowerCase() === host.toLowerCase()
+      );
+      return entry?.meta.slug || null;
+    },
+    async getTenant(slug) {
+      return mem.tenants[slug] || null;
+    },
+    async createTenant(meta, data) {
+      mem.tenants[meta.slug] = { meta, data: normalizeTenantData(data) };
+      mem.ordersByTenant[meta.slug] = [];
+    },
+    async saveTenantMeta(slug, meta) {
+      if (mem.tenants[slug]) mem.tenants[slug].meta = meta;
+    },
+    async saveTenantData(slug, data) {
+      if (mem.tenants[slug]) mem.tenants[slug].data = data;
+    },
+    async deleteTenant(slug) {
+      if (!mem.tenants[slug]) return false;
+      delete mem.tenants[slug];
+      delete mem.ordersByTenant[slug];
+      return true;
+    },
+    async listTenantsWithMetrics() {
+      return Object.values(mem.tenants).map(({ meta, data }) => {
+        const orders = mem.ordersByTenant[meta.slug] || [];
+        const valid = orders.filter((o) => o.status !== 'cancelled');
+        return {
+          ...meta,
+          adminPinHash: undefined,
+          isExpired: isTenantExpired(meta),
+          nameAr: data.storeInfo.nameAr,
+          nameEn: data.storeInfo.nameEn,
+          phonePrimary: data.storeInfo.phonePrimary,
+          logoImage: data.storeInfo.logoImage,
+          theme: data.settings.theme,
+          orderCount: orders.length,
+          revenue: valid.reduce((s, o) => s + Number(o.total || 0), 0),
+        };
+      });
+    },
+    async incrementOrderSeq(slug) {
+      const t = mem.tenants[slug];
+      const seq = t.data.nextOrderSeq++;
+      return seq;
+    },
+    async listOrders(slug) {
+      return mem.ordersByTenant[slug] || [];
+    },
+    async getOrderByCode(slug, code) {
+      return (mem.ordersByTenant[slug] || []).find((o) => o.code.toUpperCase() === code.toUpperCase()) || null;
+    },
+    async getOrderByRequestId(slug, requestId) {
+      return (mem.ordersByTenant[slug] || []).find((o) => o.requestId === requestId) || null;
+    },
+    async insertOrder(slug, order) {
+      if (!mem.ordersByTenant[slug]) mem.ordersByTenant[slug] = [];
+      mem.ordersByTenant[slug].unshift(order);
+    },
+    async updateOrderStatus(slug, code, status) {
+      const order = (mem.ordersByTenant[slug] || []).find((o) => o.code.toUpperCase() === code.toUpperCase());
+      if (!order) return null;
+      order.status = status;
+      order.updatedAt = new Date().toISOString();
+      return order;
+    },
+  };
 }
-
-async function parseBody(req) {
-  if (req.body && typeof req.body === 'object') return req.body;
-  if (typeof req.body === 'string' && req.body.trim()) {
-    try {
-      return JSON.parse(req.body);
-    } catch {
-      return {};
-    }
-  }
-  return new Promise((resolve, reject) => {
-    let raw = '';
-    req.on('data', (chunk) => {
-      raw += chunk;
-      if (raw.length > 2_500_000) {
-        reject(new Error('Payload too large'));
-      }
-    });
-    req.on('end', () => {
-      if (!raw) return resolve({});
-      try {
-        resolve(JSON.parse(raw));
-      } catch {
-        reject(new Error('Invalid JSON'));
-      }
-    });
-    req.on('error', reject);
-  });
-}
-
-const VALID_STATUSES = ['new', 'preparing', 'ready', 'completed', 'cancelled'];
 
 export default async function handler(req, res) {
-  if (req.method === 'OPTIONS') {
-    res.statusCode = 204;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-    res.end();
-    return;
-  }
-
-  try {
-    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    const routeParam = url.searchParams.get('__route');
-    const pathname =
-      routeParam !== null
-        ? `/api/${decodeURIComponent(routeParam).replace(/^\/+/, '')}`
-        : decodeURIComponent(url.pathname);
-
-    // Health check
-    if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, db: Boolean(getSql()) });
-    }
-
-    // Bootstrap
-    if (req.method === 'GET' && pathname === '/api/bootstrap') {
-      const db = await loadState();
-      return sendJson(res, 200, {
-        storeInfo: db.storeInfo,
-        settings: db.settings,
-        categories: db.categories,
-        addons: db.addons,
-        menu: db.menu,
-        stats: computeStats(db),
-      });
-    }
-
-    // Orders list
-    if (req.method === 'GET' && pathname === '/api/orders') {
-      const db = await loadState();
-      return sendJson(res, 200, { orders: db.orders, stats: computeStats(db) });
-    }
-
-    // Single order lookup
-    const orderMatch = pathname.match(/^\/api\/orders\/([A-Za-z0-9-]+)$/);
-    if (req.method === 'GET' && orderMatch) {
-      const db = await loadState();
-      const code = orderMatch[1].toUpperCase();
-      const order = db.orders.find((o) => o.code.toUpperCase() === code);
-      if (!order) return sendJson(res, 404, { error: 'الطلب غير موجود' });
-      return sendJson(res, 200, { order });
-    }
-
-    // Create order
-    if (req.method === 'POST' && pathname === '/api/orders') {
-      const db = await loadState();
-      const body = await parseBody(req);
-      if (!db.settings.isOpen) {
-        return sendJson(res, 400, { error: 'المطعم مغلق حالياً' });
-      }
-      const fulfillmentType = body.fulfillmentType === 'pickup' ? 'pickup' : 'delivery';
-      const customerName = String(body.customerName || '').trim();
-      const customerPhone = String(body.customerPhone || '').replace(/\s+/g, '').trim();
-      if (!customerName) return sendJson(res, 400, { error: 'يرجى كتابة الاسم' });
-      if (customerPhone.length < 9) return sendJson(res, 400, { error: 'يرجى إدخال رقم موبايل صحيح' });
-      if (fulfillmentType === 'delivery' && !String(body.deliveryArea || '').trim()) {
-        return sendJson(res, 400, { error: 'يرجى تحديد المنطقة' });
-      }
-
-      const rawItems = Array.isArray(body.items) ? body.items : [];
-      if (!rawItems.length) return sendJson(res, 400, { error: 'السلة فارغة' });
-
-      const verifiedItems = [];
-      let subtotal = 0;
-
-      for (const reqItem of rawItems) {
-        const menuItem = db.menu.find((m) => m.id === reqItem.itemId);
-        if (!menuItem || !menuItem.available) {
-          return sendJson(res, 400, { error: 'أحد الأصناف غير متوفر حالياً' });
-        }
-        const qty = Math.max(1, Math.min(25, Number(reqItem.quantity) || 1));
-        const addonIds = Array.isArray(reqItem.addonIds) ? reqItem.addonIds : [];
-        const verifiedAddons = addonIds
-          .map((aid) => db.addons.find((a) => a.id === aid))
-          .filter(Boolean)
-          .map((a) => ({ id: a.id, nameAr: a.nameAr, price: a.price }));
-
-        const lineTotal = (menuItem.price + verifiedAddons.reduce((s, a) => s + a.price, 0)) * qty;
-        subtotal += lineTotal;
-        verifiedItems.push({
-          itemId: menuItem.id,
-          nameAr: menuItem.nameAr,
-          unitPrice: menuItem.price,
-          quantity: qty,
-          addons: verifiedAddons,
-          lineTotal,
-        });
-      }
-
-      const deliveryFee =
-        fulfillmentType === 'delivery'
-          ? subtotal >= db.settings.freeDeliveryThreshold
-            ? 0
-            : db.settings.deliveryFee
-          : 0;
-
-      const code = `JM-${db.nextOrderSeq++}`;
-      const now = new Date().toISOString();
-      const order = {
-        code,
-        status: 'new',
-        fulfillmentType,
-        paymentMethod: ['cash', 'zaincash', 'card'].includes(body.paymentMethod) ? body.paymentMethod : 'cash',
-        customerName,
-        customerPhone,
-        deliveryArea: fulfillmentType === 'delivery' ? String(body.deliveryArea || '').trim() : '',
-        deliveryLandmark: fulfillmentType === 'delivery' ? String(body.deliveryLandmark || '').trim() : '',
-        gpsLocation:
-          fulfillmentType === 'delivery' && body.gpsLocation && Number.isFinite(body.gpsLocation.lat)
-            ? { lat: Number(body.gpsLocation.lat), lng: Number(body.gpsLocation.lng) }
-            : null,
-        pickupSlot: fulfillmentType === 'pickup' ? String(body.pickupSlot || 'asap') : null,
-        pickupStyle: fulfillmentType === 'pickup' ? String(body.pickupStyle || 'counter') : null,
-        carDetails: fulfillmentType === 'pickup' ? String(body.carDetails || '').trim() : '',
-        notes: String(body.notes || '').trim(),
-        items: verifiedItems,
-        subtotal,
-        deliveryFee,
-        total: subtotal + deliveryFee,
-        createdAt: now,
-        updatedAt: now,
-      };
-
-      db.orders.unshift(order);
-      await saveState(db);
-      return sendJson(res, 201, { order, stats: computeStats(db) });
-    }
-
-    // Update order status
-    const statusMatch = pathname.match(/^\/api\/orders\/([A-Za-z0-9-]+)\/status$/);
-    if (req.method === 'PATCH' && statusMatch) {
-      const db = await loadState();
-      const code = statusMatch[1].toUpperCase();
-      const body = await parseBody(req);
-      const order = db.orders.find((o) => o.code.toUpperCase() === code);
-      if (!order) return sendJson(res, 404, { error: 'الطلب غير موجود' });
-      if (!VALID_STATUSES.includes(body.status)) return sendJson(res, 400, { error: 'حالة غير صالحة' });
-      order.status = body.status;
-      order.updatedAt = new Date().toISOString();
-      await saveState(db);
-      return sendJson(res, 200, { order, stats: computeStats(db) });
-    }
-
-    // Add menu item
-    if (req.method === 'POST' && pathname === '/api/menu') {
-      const db = await loadState();
-      const body = await parseBody(req);
-      const nameAr = String(body.nameAr || '').trim();
-      const price = Number(body.price);
-      if (!nameAr || !Number.isFinite(price) || price < 250) {
-        return sendJson(res, 400, { error: 'أدخل الاسم والسعر' });
-      }
-      const categoryId = db.categories.some((c) => c.id === body.categoryId) ? body.categoryId : 'burgers';
-      const customImage = isSafeImageRef(body.image, 600_000) ? body.image.trim() : null;
-      const item = {
-        id: `item-${Date.now().toString(36)}`,
-        categoryId,
-        nameAr,
-        nameEn: String(body.nameEn || '').trim() || 'JAMR Special',
-        description: String(body.description || '').trim() || 'محضّر طازجاً على الجمر',
-        price: Math.round(price),
-        image: customImage || (categoryId === 'burgers' ? '/images/jamr-classic.jpg' : '/images/jamr-fries.jpg'),
-        badge: String(body.badge || '').trim() || 'جديد',
-        featured: false,
-        available: true,
-      };
-      db.menu.push(item);
-      await saveState(db);
-      return sendJson(res, 201, { item, menu: db.menu });
-    }
-
-    // Edit or delete menu item
-    const menuMatch = pathname.match(/^\/api\/menu\/([A-Za-z0-9-_]+)$/);
-    if (req.method === 'PATCH' && menuMatch) {
-      const db = await loadState();
-      const item = db.menu.find((m) => m.id === menuMatch[1]);
-      if (!item) return sendJson(res, 404, { error: 'الصنف غير موجود' });
-      const body = await parseBody(req);
-      if (typeof body.nameAr === 'string' && body.nameAr.trim()) item.nameAr = body.nameAr.trim();
-      if (typeof body.nameEn === 'string' && body.nameEn.trim()) item.nameEn = body.nameEn.trim();
-      if (typeof body.description === 'string') item.description = body.description.trim();
-      if (typeof body.badge === 'string') item.badge = body.badge.trim();
-      if (Number.isFinite(Number(body.price)) && Number(body.price) >= 250) {
-        item.price = Math.round(Number(body.price));
-      }
-      if (typeof body.available === 'boolean') item.available = body.available;
-      if (body.image !== undefined) {
-        if (!isSafeImageRef(body.image, 600_000)) {
-          return sendJson(res, 400, { error: 'صورة الصنف غير صالحة أو حجمها كبير جداً' });
-        }
-        item.image = body.image.trim();
-      }
-      await saveState(db);
-      return sendJson(res, 200, { item, menu: db.menu });
-    }
-
-    if (req.method === 'DELETE' && menuMatch) {
-      const db = await loadState();
-      const idx = db.menu.findIndex((m) => m.id === menuMatch[1]);
-      if (idx === -1) return sendJson(res, 404, { error: 'الصنف غير موجود' });
-      db.menu.splice(idx, 1);
-      await saveState(db);
-      return sendJson(res, 200, { ok: true, menu: db.menu });
-    }
-
-    // Update store info (White-Label Branding Studio)
-    if (req.method === 'PATCH' && pathname === '/api/store-info') {
-      const db = await loadState();
-      const body = await parseBody(req);
-      for (const key of [
-        'nameAr',
-        'nameEn',
-        'subtitleAr',
-        'tagline',
-        'addressAr',
-        'addressShort',
-        'hoursText',
-        'phonePrimary',
-        'whatsappIntl',
-        'instagramUrl',
-        'handle',
-        'mapsUrl',
-      ]) {
-        if (typeof body[key] === 'string') {
-          db.storeInfo[key] = body[key].trim();
-        }
-      }
-      if (body.logoImage !== undefined) {
-        if (!isSafeImageRef(body.logoImage, 400_000)) {
-          return sendJson(res, 400, { error: 'صورة اللوغو غير صالحة أو أكبر من 400KB' });
-        }
-        db.storeInfo.logoImage = body.logoImage.trim();
-      }
-      if (body.coverImage !== undefined) {
-        if (!isSafeImageRef(body.coverImage, 600_000)) {
-          return sendJson(res, 400, { error: 'صورة الغلاف غير صالحة أو أكبر من 600KB' });
-        }
-        db.storeInfo.coverImage = body.coverImage.trim();
-      }
-      if (body.accentColor !== undefined) {
-        const hex = String(body.accentColor || '').trim();
-        if (!HEX_COLOR_RE.test(hex)) {
-          return sendJson(res, 400, { error: 'كود اللون غير صالح (مثل #C8281D)' });
-        }
-        db.storeInfo.accentColor = hex.toUpperCase();
-      }
-      await saveState(db);
-      return sendJson(res, 200, { storeInfo: db.storeInfo });
-    }
-
-    // Update settings
-    if (req.method === 'PATCH' && pathname === '/api/settings') {
-      const db = await loadState();
-      const body = await parseBody(req);
-      if (body.theme !== undefined) {
-        if (!VALID_THEMES.includes(body.theme)) {
-          return sendJson(res, 400, { error: 'ستايل التصميم غير صالح' });
-        }
-        db.settings.theme = body.theme;
-      }
-      for (const key of [
-        'isOpen',
-        'deliveryEnabled',
-        'pickupEnabled',
-        'deliveryFee',
-        'freeDeliveryThreshold',
-        'deliveryZoneNote',
-        'estimatedDeliveryMins',
-        'estimatedPickupMins',
-      ]) {
-        if (body[key] !== undefined) db.settings[key] = body[key];
-      }
-      await saveState(db);
-      return sendJson(res, 200, { settings: db.settings });
-    }
-
-    return sendJson(res, 404, { error: 'Endpoint not found' });
-  } catch (err) {
-    console.error('[api/index]', err);
-    return sendJson(res, 500, { error: err.message || 'Server error' });
-  }
+  const sql = getSql();
+  const adapter = sql ? createNeonAdapter(sql) : createMemoryAdapter();
+  return handleApiRequest(req, res, adapter);
 }

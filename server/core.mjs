@@ -1,0 +1,697 @@
+import crypto from 'node:crypto';
+import {
+  DEFAULT_DISTANCE_TIERS,
+  DEFAULT_MODIFIER_GROUPS,
+  INITIAL_PLATFORM_CONFIG,
+  INITIAL_STORE,
+  PLAN_FEATURES,
+} from './seed.mjs';
+
+export const VALID_THEMES = ['clean', 'joeburger', 'twoguys'];
+export const VALID_PLANS = ['dhiyafa', 'azeema', 'diwan', 'signature'];
+export const VALID_BILLING_CYCLES = ['monthly', 'annual', 'lifetime'];
+export const VALID_STATUSES = ['new', 'preparing', 'ready', 'completed', 'cancelled'];
+export const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+export const SLUG_RE = /^[a-z0-9-]{2,32}$/;
+
+const SECRET_KEY =
+  process.env.ADMIN_SECRET ||
+  process.env.DATABASE_URL ||
+  'maazab-ms-group-signing-secret-2026';
+
+export const BAGHDAD_NEIGHBORHOODS = [
+  { nameAr: 'المنصور', side: 'الكرخ', lat: 33.3152, lng: 44.3468 },
+  { nameAr: 'الحارثية', side: 'الكرخ', lat: 33.3065, lng: 44.3555 },
+  { nameAr: 'اليرموك', side: 'الكرخ', lat: 33.3016, lng: 44.3397 },
+  { nameAr: 'القادسية', side: 'الكرخ', lat: 33.2932, lng: 44.3558 },
+  { nameAr: 'حي الجامعة', side: 'الكرخ', lat: 33.3219, lng: 44.3247 },
+  { nameAr: 'الخضراء', side: 'الكرخ', lat: 33.3175, lng: 44.3075 },
+  { nameAr: 'العامرية', side: 'الكرخ', lat: 33.3036, lng: 44.2947 },
+  { nameAr: 'الغزالية', side: 'الكرخ', lat: 33.3418, lng: 44.2874 },
+  { nameAr: 'العدل', side: 'الكرخ', lat: 33.3379, lng: 44.3168 },
+  { nameAr: 'حي حطين', side: 'الكرخ', lat: 33.3049, lng: 44.3162 },
+  { nameAr: 'السيدية', side: 'الكرخ', lat: 33.2598, lng: 44.3612 },
+  { nameAr: 'الدورة', side: 'الكرخ', lat: 33.2389, lng: 44.3917 },
+  { nameAr: 'البياع', side: 'الكرخ', lat: 33.2665, lng: 44.3372 },
+  { nameAr: 'حي الجهاد', side: 'الكرخ', lat: 33.2797, lng: 44.2981 },
+  { nameAr: 'الإسكان', side: 'الكرخ', lat: 33.3363, lng: 44.3422 },
+  { nameAr: 'الكاظمية', side: 'الكرخ', lat: 33.3792, lng: 44.3396 },
+  { nameAr: 'العطيفية', side: 'الكرخ', lat: 33.3563, lng: 44.3614 },
+  { nameAr: 'الصالحية / شارع حيفا', side: 'الكرخ', lat: 33.3323, lng: 44.3901 },
+  { nameAr: 'الكرادة', side: 'الرصافة', lat: 33.2985, lng: 44.4328 },
+  { nameAr: 'الجادرية', side: 'الرصافة', lat: 33.2804, lng: 44.3935 },
+  { nameAr: 'عرصات الهندية', side: 'الرصافة', lat: 33.2974, lng: 44.4426 },
+  { nameAr: 'زيونة', side: 'الرصافة', lat: 33.3266, lng: 44.4557 },
+  { nameAr: 'شارع فلسطين', side: 'الرصافة', lat: 33.3474, lng: 44.4163 },
+  { nameAr: 'الأعظمية', side: 'الرصافة', lat: 33.3712, lng: 44.3646 },
+  { nameAr: 'الوزيرية', side: 'الرصافة', lat: 33.3578, lng: 44.3827 },
+  { nameAr: 'القاهرة', side: 'الرصافة', lat: 33.3752, lng: 44.4052 },
+  { nameAr: 'البنوك', side: 'الرصافة', lat: 33.3853, lng: 44.4176 },
+  { nameAr: 'الشعب', side: 'الرصافة', lat: 33.4018, lng: 44.4158 },
+  { nameAr: 'الغدير', side: 'الرصافة', lat: 33.3145, lng: 44.4573 },
+  { nameAr: 'بغداد الجديدة', side: 'الرصافة', lat: 33.3075, lng: 44.4774 },
+  { nameAr: 'البلديات', side: 'الرصافة', lat: 33.3375, lng: 44.4796 },
+  { nameAr: 'الزعفرانية', side: 'الرصافة', lat: 33.2498, lng: 44.4771 },
+];
+
+export function hashSecret(plain) {
+  return crypto
+    .createHash('sha256')
+    .update(`maazab-salt-v1:${String(plain || '')}`)
+    .digest('hex');
+}
+
+export function sha256Hex(val) {
+  return crypto.createHash('sha256').update(String(val || '')).digest('hex');
+}
+
+export function signSessionToken(payload) {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SECRET_KEY).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function verifySessionToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  const expected = crypto.createHmac('sha256', SECRET_KEY).update(body).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    if (data.exp && Date.now() > data.exp) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export function parseCookies(req) {
+  const header = req.headers?.cookie || '';
+  const map = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) {
+      try {
+        map[k] = decodeURIComponent(v);
+      } catch {
+        map[k] = v;
+      }
+    }
+  }
+  return map;
+}
+
+export function isSecureRequest(req) {
+  return (
+    process.env.NODE_ENV === 'production' ||
+    req.headers?.['x-forwarded-proto'] === 'https'
+  );
+}
+
+export function buildSessionCookie(name, value, maxAgeSec, secure) {
+  const parts = [
+    `${name}=${encodeURIComponent(value)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${maxAgeSec}`,
+  ];
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+export function isSuperAuthenticated(req) {
+  const cookies = parseCookies(req);
+  const payload = verifySessionToken(cookies.maazab_super);
+  return Boolean(payload && payload.role === 'super');
+}
+
+export function isTenantAdminAuthenticated(req, slug) {
+  if (isSuperAuthenticated(req)) return true;
+  const cookies = parseCookies(req);
+  const token = cookies[`maazab_admin_${slug}`] || cookies.maazab_admin;
+  const payload = verifySessionToken(token);
+  return Boolean(payload && payload.role === 'tenant' && payload.slug === slug);
+}
+
+export function isSafeImageRef(val, maxLen) {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length > maxLen) return false;
+  return (
+    trimmed.startsWith('/images/') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('data:image/')
+  );
+}
+
+export function normalizeIraqiPhone(raw) {
+  let d = String(raw || '').replace(/\D/g, '');
+  if (d.startsWith('00964')) d = `0${d.slice(5)}`;
+  else if (d.startsWith('964')) d = `0${d.slice(3)}`;
+  else if (d.length === 10 && d.startsWith('7')) d = `0${d}`;
+  return d;
+}
+
+export function toIntlIraqiPhone(raw) {
+  const local = normalizeIraqiPhone(raw);
+  if (local.startsWith('0')) return `964${local.slice(1)}`;
+  return local;
+}
+
+export function getTenantFeatures(planId) {
+  return PLAN_FEATURES[planId] || PLAN_FEATURES.dhiyafa;
+}
+
+export function isTenantExpired(tenantMeta) {
+  if (!tenantMeta) return true;
+  if (tenantMeta.status === 'suspended') return true;
+  if (tenantMeta.billingCycle === 'lifetime' || tenantMeta.plan === 'signature') return false;
+  if (!tenantMeta.expiresAt) return false;
+  return Date.now() > new Date(tenantMeta.expiresAt).getTime();
+}
+
+export function normalizePlatformConfig(cfg) {
+  return {
+    ...INITIAL_PLATFORM_CONFIG,
+    ...(cfg && typeof cfg === 'object' ? cfg : {}),
+  };
+}
+
+export function normalizeTenantData(data) {
+  const base = data && typeof data === 'object' ? data : structuredClone(INITIAL_STORE);
+  const storeInfo = { ...INITIAL_STORE.storeInfo, ...(base.storeInfo || {}) };
+  if (!HEX_COLOR_RE.test(storeInfo.accentColor || '')) {
+    storeInfo.accentColor = INITIAL_STORE.storeInfo.accentColor;
+  }
+  const settings = { ...INITIAL_STORE.settings, ...(base.settings || {}) };
+  if (!VALID_THEMES.includes(settings.theme)) settings.theme = 'clean';
+  if (!['flat', 'distance'].includes(settings.deliveryPricingMode)) {
+    settings.deliveryPricingMode = 'distance';
+  }
+  if (!Array.isArray(settings.distanceTiers) || !settings.distanceTiers.length) {
+    settings.distanceTiers = structuredClone(DEFAULT_DISTANCE_TIERS);
+  }
+  if (!['58mm', '80mm'].includes(settings.thermalPaperWidth)) {
+    settings.thermalPaperWidth = '58mm';
+  }
+
+  const categories =
+    Array.isArray(base.categories) && base.categories.length
+      ? base.categories
+      : structuredClone(INITIAL_STORE.categories);
+
+  const modifierGroups =
+    Array.isArray(base.modifierGroups) && base.modifierGroups.length
+      ? base.modifierGroups
+      : structuredClone(DEFAULT_MODIFIER_GROUPS);
+
+  const addons = Array.isArray(base.addons) ? base.addons : structuredClone(INITIAL_STORE.addons);
+  const menu = Array.isArray(base.menu) ? base.menu : structuredClone(INITIAL_STORE.menu);
+  const branches =
+    Array.isArray(base.branches) && base.branches.length
+      ? base.branches
+      : [
+          {
+            id: 'main',
+            nameAr: `فرع ${storeInfo.nameAr || 'الرئيسي'}`,
+            addressAr: storeInfo.addressAr,
+            coordinates: storeInfo.coordinates || { lat: 33.3152, lng: 44.3468 },
+            phone: storeInfo.phonePrimary,
+            whatsappIntl: storeInfo.whatsappIntl,
+            active: true,
+          },
+        ];
+  const promoCodes = Array.isArray(base.promoCodes)
+    ? base.promoCodes
+    : structuredClone(INITIAL_STORE.promoCodes);
+
+  return {
+    storeInfo,
+    settings,
+    branches,
+    promoCodes,
+    categories,
+    modifierGroups,
+    addons,
+    menu,
+    nextOrderSeq: Number(base.nextOrderSeq) || 101,
+  };
+}
+
+export function haversineKm(a, b) {
+  if (!a || !b || !Number.isFinite(a.lat) || !Number.isFinite(b.lat)) return null;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h =
+    sinLat * sinLat +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sinLng * sinLng;
+  return Number((2 * R * Math.asin(Math.sqrt(h))).toFixed(2));
+}
+
+export function findNearestBranch(coords, branches, storeInfo) {
+  const activeBranches = (Array.isArray(branches) ? branches : []).filter((b) => b.active !== false);
+  if (!activeBranches.length) {
+    return {
+      branch: {
+        id: 'main',
+        nameAr: storeInfo?.addressShort || storeInfo?.nameAr || 'الفرع الرئيسي',
+        addressAr: storeInfo?.addressAr || '',
+        coordinates: storeInfo?.coordinates || { lat: 33.3152, lng: 44.3468 },
+        phone: storeInfo?.phonePrimary || '',
+        whatsappIntl: storeInfo?.whatsappIntl || '',
+      },
+      distanceKm: coords
+        ? haversineKm(coords, storeInfo?.coordinates || { lat: 33.3152, lng: 44.3468 })
+        : null,
+    };
+  }
+  if (!coords || !Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) {
+    return { branch: activeBranches[0], distanceKm: null };
+  }
+  let best = activeBranches[0];
+  let bestDist = Infinity;
+  for (const br of activeBranches) {
+    const d = haversineKm(coords, br.coordinates || storeInfo?.coordinates);
+    if (d !== null && d < bestDist) {
+      bestDist = d;
+      best = br;
+    }
+  }
+  return {
+    branch: best,
+    distanceKm: Number.isFinite(bestDist) ? bestDist : null,
+  };
+}
+
+export function findNearestNeighborhood(coords) {
+  if (!coords || !Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) return null;
+  let best = BAGHDAD_NEIGHBORHOODS[0];
+  let minD = Infinity;
+  for (const n of BAGHDAD_NEIGHBORHOODS) {
+    const d = haversineKm(coords, n);
+    if (d !== null && d < minD) {
+      minD = d;
+      best = n;
+    }
+  }
+  return minD <= 25 ? best : null;
+}
+
+export function calculateDeliveryFee({
+  fulfillmentType,
+  subtotal,
+  settings,
+  storeInfo,
+  branches,
+  gpsLocation,
+  deliveryArea,
+  distancePricingEnabled = true,
+  freeDeliveryOverride = false,
+}) {
+  if (fulfillmentType !== 'delivery' || subtotal <= 0) {
+    return { deliveryFee: 0, distanceKm: null, branch: findNearestBranch(null, branches, storeInfo).branch };
+  }
+
+  let effectiveCoords =
+    gpsLocation && Number.isFinite(Number(gpsLocation.lat)) && Number.isFinite(Number(gpsLocation.lng))
+      ? { lat: Number(gpsLocation.lat), lng: Number(gpsLocation.lng) }
+      : null;
+
+  if (!effectiveCoords && deliveryArea) {
+    const areaTrim = String(deliveryArea).trim();
+    const matched = BAGHDAD_NEIGHBORHOODS.find(
+      (n) => n.nameAr === areaTrim || areaTrim.includes(n.nameAr) || n.nameAr.includes(areaTrim)
+    );
+    if (matched) effectiveCoords = { lat: matched.lat, lng: matched.lng };
+  }
+
+  const { branch, distanceKm } = findNearestBranch(effectiveCoords, branches, storeInfo);
+
+  if (freeDeliveryOverride) {
+    return { deliveryFee: 0, distanceKm, branch };
+  }
+
+  if (settings.freeDeliveryThreshold > 0 && subtotal >= settings.freeDeliveryThreshold) {
+    return { deliveryFee: 0, distanceKm, branch };
+  }
+
+  if (
+    distancePricingEnabled &&
+    settings.deliveryPricingMode === 'distance' &&
+    distanceKm !== null
+  ) {
+    const tiers =
+      Array.isArray(settings.distanceTiers) && settings.distanceTiers.length
+        ? settings.distanceTiers
+        : DEFAULT_DISTANCE_TIERS;
+    const sorted = [...tiers].sort((a, b) => Number(a.maxKm) - Number(b.maxKm));
+    const matchedTier = sorted.find((t) => distanceKm <= Number(t.maxKm)) || sorted[sorted.length - 1];
+    return { deliveryFee: Math.max(0, Number(matchedTier?.fee) || 0), distanceKm, branch };
+  }
+
+  return { deliveryFee: Math.max(0, Number(settings.deliveryFee) || 0), distanceKm, branch };
+}
+
+export function extractCoordsFromMapUrl(rawText) {
+  const str = String(rawText || '').trim();
+  if (!str) return null;
+
+  // Raw "lat, lng"
+  const rawPair = str.match(/^\s*(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})\s*$/);
+  if (rawPair) return validateIraqishCoords(Number(rawPair[1]), Number(rawPair[2]));
+
+  // Patterns: @lat,lng | ?q=lat,lng | ll=lat,lng | !3dlat!4dlng | /search/lat,lng | center=lat,lng
+  const patterns = [
+    /@(-?\d{1,2}\.\d{3,}),(-?\d{1,3}\.\d{3,})/,
+    /!3d(-?\d{1,2}\.\d{3,})!4d(-?\d{1,3}\.\d{3,})/,
+    /[?&](?:q|ll|destination|center|query)=(-?\d{1,2}\.\d{3,})(?:,|%2C)(-?\d{1,3}\.\d{3,})/i,
+    /\/(?:place|search|dir)\/[^/?#]*?(-?\d{1,2}\.\d{3,}),(-?\d{1,3}\.\d{3,})/,
+  ];
+
+  for (const re of patterns) {
+    const m = str.match(re);
+    if (m) {
+      const ok = validateIraqishCoords(Number(m[1]), Number(m[2]));
+      if (ok) return ok;
+    }
+  }
+  return null;
+}
+
+function validateIraqishCoords(lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
+}
+
+const ALLOWED_MAP_HOSTS = new Set([
+  'maps.app.goo.gl',
+  'goo.gl',
+  'www.google.com',
+  'google.com',
+  'maps.google.com',
+  'waze.com',
+  'www.waze.com',
+  'ul.waze.com',
+]);
+
+export async function resolveShortMapLink(rawInput) {
+  const direct = extractCoordsFromMapUrl(rawInput);
+  if (direct) return direct;
+
+  let currentUrl;
+  try {
+    currentUrl = new URL(String(rawInput || '').trim());
+  } catch {
+    return null;
+  }
+
+  if (!['http:', 'https:'].includes(currentUrl.protocol)) return null;
+  if (!ALLOWED_MAP_HOSTS.has(currentUrl.hostname.toLowerCase())) return null;
+
+  for (let hop = 0; hop < 4; hop += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const resp = await fetch(currentUrl.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0 MaazabGeoResolver/1.0' },
+      });
+      const loc = resp.headers.get('location');
+      if (!loc) {
+        const html = await resp.text().catch(() => '');
+        return extractCoordsFromMapUrl(html.slice(0, 16000));
+      }
+      const nextUrl = new URL(loc, currentUrl);
+      const fromLoc = extractCoordsFromMapUrl(nextUrl.toString());
+      if (fromLoc) return fromLoc;
+      if (!ALLOWED_MAP_HOSTS.has(nextUrl.hostname.toLowerCase())) return null;
+      currentUrl = nextUrl;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+export function computeLoyaltyStatus(rawPhone, orders, everyNth = 5) {
+  const normalized = normalizeIraqiPhone(rawPhone);
+  const nth = Math.max(2, Math.min(20, Number(everyNth) || 5));
+  if (!normalized || normalized.length < 10) {
+    return {
+      validPhone: false,
+      completedCount: 0,
+      currentOrderNumber: 1,
+      isRewardOrder: false,
+      ordersUntilReward: nth - 1,
+      everyNth: nth,
+    };
+  }
+  const previousValidCount = (orders || []).filter(
+    (o) => o.status !== 'cancelled' && normalizeIraqiPhone(o.customerPhone) === normalized
+  ).length;
+  const currentOrderNumber = previousValidCount + 1;
+  const isRewardOrder = currentOrderNumber % nth === 0;
+  const remainder = currentOrderNumber % nth;
+  const ordersUntilReward = isRewardOrder ? 0 : nth - remainder;
+
+  return {
+    validPhone: true,
+    completedCount: previousValidCount,
+    currentOrderNumber,
+    isRewardOrder,
+    ordersUntilReward,
+    everyNth: nth,
+  };
+}
+
+export function evaluatePromoCode(codeRaw, subtotal, promoCodes) {
+  const code = String(codeRaw || '').trim().toUpperCase();
+  if (!code) return { valid: false, messageAr: 'أدخل كود الخصم' };
+  const list = Array.isArray(promoCodes) ? promoCodes : [];
+  const promo = list.find((p) => String(p.code || '').toUpperCase() === code && p.active !== false);
+  if (!promo) return { valid: false, messageAr: 'كود الخصم غير صالح أو منتهي' };
+
+  const minSub = Number(promo.minSubtotal) || 0;
+  if (subtotal < minSub) {
+    return {
+      valid: false,
+      messageAr: `الحد الأدنى لاستخدام الكود ${minSub.toLocaleString('en-US')} د.ع`,
+    };
+  }
+
+  let discountAmount = 0;
+  let freeDelivery = false;
+
+  if (promo.type === 'free_delivery') {
+    freeDelivery = true;
+  } else if (promo.type === 'fixed') {
+    discountAmount = Math.min(subtotal, Math.max(0, Math.round(Number(promo.value) || 0)));
+  } else {
+    // percent
+    const rawDisc = Math.round((subtotal * (Number(promo.value) || 0)) / 100);
+    const cap = Number(promo.maxDiscount) || 0;
+    discountAmount = cap > 0 ? Math.min(rawDisc, cap) : rawDisc;
+    discountAmount = Math.min(subtotal, Math.max(0, discountAmount));
+  }
+
+  return {
+    valid: true,
+    promo: {
+      code: promo.code.toUpperCase(),
+      type: promo.type,
+      value: promo.value,
+      maxDiscount: promo.maxDiscount || 0,
+      labelAr: promo.labelAr || promo.code.toUpperCase(),
+    },
+    discountAmount,
+    freeDelivery,
+    messageAr: freeDelivery
+      ? `تم تفعيل التوصيل المجاني (${promo.code.toUpperCase()})`
+      : `تم تطبيق خصم ${discountAmount.toLocaleString('en-US')} د.ع`,
+  };
+}
+
+export function computeStats(orders) {
+  const list = Array.isArray(orders) ? orders : [];
+  const validOrders = list.filter((o) => o.status !== 'cancelled');
+  const totalRevenue = validOrders.reduce((sum, o) => sum + Number(o.total || 0), 0);
+  const newCount = list.filter((o) => o.status === 'new').length;
+  const preparingCount = list.filter((o) => o.status === 'preparing').length;
+  const readyCount = list.filter((o) => o.status === 'ready').length;
+  const completedCount = list.filter((o) => o.status === 'completed').length;
+  const deliveryCount = validOrders.filter((o) => o.fulfillmentType === 'delivery').length;
+  const pickupCount = validOrders.filter((o) => o.fulfillmentType === 'pickup').length;
+
+  return {
+    totalOrders: list.length,
+    activeOrders: newCount + preparingCount + readyCount,
+    newCount,
+    preparingCount,
+    readyCount,
+    completedCount,
+    deliveryCount,
+    pickupCount,
+    totalRevenue,
+    avgOrderValue: validOrders.length ? Math.round(totalRevenue / validOrders.length) : 0,
+  };
+}
+
+export function sanitizeBootstrapPayload({ tenantMeta, tenantData, platform }) {
+  const safeSettings = { ...tenantData.settings };
+  const hasCapiToken = Boolean(safeSettings.capiToken || process.env.META_CAPI_TOKEN);
+  delete safeSettings.capiToken;
+
+  const features = getTenantFeatures(tenantMeta.plan);
+
+  return {
+    tenant: {
+      slug: tenantMeta.slug,
+      plan: tenantMeta.plan,
+      billingCycle: tenantMeta.billingCycle || 'monthly',
+      status: tenantMeta.status || 'active',
+      expiresAt: tenantMeta.expiresAt || null,
+      customDomain: tenantMeta.customDomain || '',
+      isExpired: isTenantExpired(tenantMeta),
+      features,
+    },
+    platform,
+    storeInfo: tenantData.storeInfo,
+    settings: { ...safeSettings, hasCapiToken },
+    branches: features.maxBranches > 1 ? tenantData.branches : tenantData.branches.slice(0, 1),
+    categories: tenantData.categories,
+    modifierGroups: tenantData.modifierGroups,
+    addons: tenantData.addons,
+    menu: tenantData.menu,
+    baghdadAreas: BAGHDAD_NEIGHBORHOODS,
+  };
+}
+
+export function sanitizePublicOrder(order) {
+  if (!order) return null;
+  const phone = String(order.customerPhone || '');
+  const maskedPhone =
+    phone.length >= 6 ? `${phone.slice(0, 4)}***${phone.slice(-3)}` : '***';
+  return {
+    code: order.code,
+    status: order.status,
+    fulfillmentType: order.fulfillmentType,
+    paymentMethod: order.paymentMethod,
+    customerName: order.customerName,
+    customerPhoneMasked: maskedPhone,
+    deliveryArea: order.deliveryArea,
+    branchNameAr: order.branchNameAr || '',
+    distanceKm: order.distanceKm ?? null,
+    pickupSlot: order.pickupSlot,
+    pickupStyle: order.pickupStyle,
+    items: order.items,
+    subtotal: order.subtotal,
+    discountAmount: order.discountAmount || 0,
+    promoCode: order.promoCode || null,
+    loyaltyFreeDelivery: Boolean(order.loyaltyFreeDelivery),
+    deliveryFee: order.deliveryFee,
+    total: order.total,
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+  };
+}
+
+export function fireMetaCapiPurchase({ pixelId, capiToken, order, req }) {
+  const token = capiToken || process.env.META_CAPI_TOKEN;
+  const pid = pixelId || process.env.META_PIXEL_ID;
+  if (!pid || !token || !order) return;
+
+  const intlPhone = toIntlIraqiPhone(order.customerPhone);
+  const ip =
+    String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim() ||
+    req.socket?.remoteAddress ||
+    undefined;
+  const ua = req.headers?.['user-agent'] || undefined;
+
+  const payload = {
+    data: [
+      {
+        event_name: 'Purchase',
+        event_time: Math.floor(Date.now() / 1000),
+        event_id: order.eventId || order.code,
+        action_source: 'website',
+        event_source_url: order.attribution?.landingUrl || undefined,
+        user_data: {
+          ph: intlPhone ? [sha256Hex(intlPhone)] : undefined,
+          client_ip_address: ip,
+          client_user_agent: ua,
+          fbc: order.attribution?.fbc || undefined,
+          fbp: order.attribution?.fbp || undefined,
+        },
+        custom_data: {
+          currency: 'IQD',
+          value: Number(order.total || 0),
+          order_id: order.code,
+          content_type: 'product',
+          contents: (order.items || []).map((it) => ({
+            id: it.itemId,
+            quantity: it.quantity,
+            item_price: it.unitPrice,
+          })),
+        },
+      },
+    ],
+  };
+
+  fetch(`https://graph.facebook.com/v20.0/${encodeURIComponent(pid)}/events?access_token=${encodeURIComponent(token)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => {
+    // Non-blocking telemetry
+  });
+}
+
+export function buildCustomersCsv(orders) {
+  const byPhone = new Map();
+  for (const o of orders || []) {
+    if (o.status === 'cancelled') continue;
+    const phone = normalizeIraqiPhone(o.customerPhone) || o.customerPhone || 'unknown';
+    const existing = byPhone.get(phone);
+    if (!existing) {
+      byPhone.set(phone, {
+        name: o.customerName || '',
+        phone,
+        count: 1,
+        spent: Number(o.total || 0),
+        area: o.deliveryArea || 'استلام',
+        lastOrder: o.createdAt || '',
+      });
+    } else {
+      existing.count += 1;
+      existing.spent += Number(o.total || 0);
+      if (o.deliveryArea && existing.area === 'استلام') existing.area = o.deliveryArea;
+      if (o.createdAt > existing.lastOrder) existing.lastOrder = o.createdAt;
+    }
+  }
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [
+    ['الاسم', 'رقم الهاتف', 'عدد الطلبات', 'إجمالي المشتريات (د.ع)', 'آخر منطقة', 'آخر طلب'].map(esc).join(','),
+    ...[...byPhone.values()]
+      .sort((a, b) => b.spent - a.spent)
+      .map((c) => [c.name, c.phone, c.count, c.spent, c.area, c.lastOrder].map(esc).join(',')),
+  ];
+  return `\uFEFF${rows.join('\n')}`;
+}
