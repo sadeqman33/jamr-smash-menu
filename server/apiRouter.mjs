@@ -15,6 +15,7 @@ import {
   calculateDeliveryFee,
   computeLoyaltyStatus,
   computeStats,
+  evaluateCustomBurger,
   evaluatePromoCode,
   findNearbyCustomers,
   findNearestNeighborhood,
@@ -29,6 +30,7 @@ import {
   isTenantAdminAuthenticated,
   isTenantExpired,
   isValidIraqiMobile,
+  normalizeBurgerBuilderConfig,
   normalizeIraqiPhone,
   resolveShortMapLink,
   sanitizeBootstrapPayload,
@@ -578,11 +580,37 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       let subtotal = 0;
 
       for (const reqItem of rawItems) {
+        const qty = Math.max(1, Math.min(25, Number(reqItem.quantity) || 1));
+
+        // 3D Custom Burger Builder virtual item (100% server-verified price & caps!)
+        if (reqItem.itemId === '__custom_burger__' || reqItem.customBurger) {
+          if (!features.burgerBuilder || !tenantData.burgerBuilder?.enabled) {
+            return sendJson(req, res, 400, { error: 'مختبر تصميم البرجر 3D غير متاح حالياً' });
+          }
+          const evalRes = evaluateCustomBurger(reqItem.customBurger, tenantData.burgerBuilder);
+          if (!evalRes.valid) {
+            return sendJson(req, res, 400, { error: evalRes.error });
+          }
+          const lineTotal = evalRes.unitPrice * qty;
+          subtotal += lineTotal;
+          verifiedItems.push({
+            itemId: '__custom_burger__',
+            nameAr: evalRes.titleAr,
+            unitPrice: evalRes.unitPrice,
+            quantity: qty,
+            modifiers: evalRes.modifiers,
+            addons: evalRes.addons,
+            removals: [],
+            customBurger: reqItem.customBurger,
+            lineTotal,
+          });
+          continue;
+        }
+
         const menuItem = tenantData.menu.find((m) => m.id === reqItem.itemId);
         if (!menuItem || !menuItem.available) {
           return sendJson(req, res, 400, { error: 'أحد الأصناف غير متوفر حالياً' });
         }
-        const qty = Math.max(1, Math.min(25, Number(reqItem.quantity) || 1));
 
         // Structured modifiers (size, meal upgrade)
         const verifiedModifiers = [];
@@ -1387,6 +1415,21 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         promoCodes: tenantData.promoCodes,
         branches: tenantData.branches,
       });
+    }
+
+    // Update 3D Burger Builder Config (Azeema / Diwan / Signature)
+    if (req.method === 'PATCH' && subPath === '/burger-builder') {
+      if (!features.burgerBuilder) {
+        return sendJson(req, res, 403, { error: 'مختبر تصميم البرجر 3D متاح في باقة مَعزَب عَزيمة فأعلى' });
+      }
+      const body = await parseBody(req);
+      tenantData.burgerBuilder = normalizeBurgerBuilderConfig({
+        ...(tenantData.burgerBuilder || {}),
+        ...(body && typeof body === 'object' ? body : {}),
+      });
+      await adapter.saveTenantData(slug, tenantData);
+      onBroadcast(slug, 'settings:updated', { settings: tenantData.settings });
+      return sendJson(req, res, 200, { ok: true, burgerBuilder: tenantData.burgerBuilder });
     }
 
     return sendJson(req, res, 404, { error: 'Endpoint not found' });

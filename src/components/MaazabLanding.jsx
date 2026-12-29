@@ -25,7 +25,7 @@ const THEME_SHOWCASE = [
   {
     id: 'stage',
     title: 'المجسّم الحي (3D Stage)',
-    subtitle: 'بركر مفرّغ بدون إطار بظل مزدوج وتخصيص حي — بأي لون (أحمر ناري، أخضر، فحمي)',
+    subtitle: 'بركر مفرّغ بدون إطار + مختبر تصميم البرجر 3D التفاعلي (فرّ البرجر 360° وفكّك طبقاته) بأي لون',
     tag: 'الأقوى بصرياً ✨',
     bgClass: 'bg-gradient-to-b from-[#B52020] via-[#8E1616] to-[#5C0C0C] border-[#C73232] text-[#FFF8F2]',
     accentDot: '#FFB020',

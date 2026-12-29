@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  DEFAULT_BURGER_BUILDER_CONFIG,
   DEFAULT_DISTANCE_TIERS,
   DEFAULT_MODIFIER_GROUPS,
   INITIAL_PLATFORM_CONFIG,
@@ -197,6 +198,181 @@ export function isTenantExpired(tenantMeta) {
   return Date.now() > new Date(tenantMeta.expiresAt).getTime();
 }
 
+export function normalizeBurgerBuilderConfig(raw) {
+  const def = structuredClone(DEFAULT_BURGER_BUILDER_CONFIG);
+  if (!raw || typeof raw !== 'object') return def;
+
+  const mergeList = (defaults, incoming) => {
+    if (!Array.isArray(incoming) || !incoming.length) return defaults;
+    return defaults.map((d) => {
+      const match = incoming.find((x) => x && x.id === d.id);
+      if (!match) return d;
+      return {
+        ...d,
+        nameAr: String(match.nameAr || d.nameAr).trim() || d.nameAr,
+        price: Math.max(0, Math.min(50000, Math.round(Number(match.price ?? d.price) || 0))),
+        calories: Math.max(0, Math.min(2000, Math.round(Number(match.calories ?? d.calories) || 0))),
+        available: match.available !== false,
+      };
+    });
+  };
+
+  return {
+    enabled: raw.enabled !== false,
+    titleAr: String(raw.titleAr || def.titleAr).trim().slice(0, 60) || def.titleAr,
+    subtitleAr: String(raw.subtitleAr || def.subtitleAr).trim().slice(0, 120) || def.subtitleAr,
+    basePrice: Math.max(0, Math.min(25000, Math.round(Number(raw.basePrice ?? def.basePrice) || 0))),
+    baseCalories: Math.max(0, Math.min(1000, Math.round(Number(raw.baseCalories ?? def.baseCalories) || 210))),
+    minProteins: Math.max(1, Math.min(3, Math.round(Number(raw.minProteins ?? def.minProteins) || 1))),
+    maxProteins: Math.max(1, Math.min(8, Math.round(Number(raw.maxProteins ?? def.maxProteins) || 5))),
+    maxCheeses: Math.max(0, Math.min(6, Math.round(Number(raw.maxCheeses ?? def.maxCheeses) || 4))),
+    maxSauces: Math.max(0, Math.min(8, Math.round(Number(raw.maxSauces ?? def.maxSauces) || 4))),
+    comboPrice: Math.max(0, Math.min(25000, Math.round(Number(raw.comboPrice ?? def.comboPrice) || 0))),
+    comboCalories: Math.max(0, Math.min(1500, Math.round(Number(raw.comboCalories ?? def.comboCalories) || 420))),
+    buns: mergeList(def.buns, raw.buns),
+    proteins: mergeList(def.proteins, raw.proteins),
+    cheeses: mergeList(def.cheeses, raw.cheeses),
+    toppings: mergeList(def.toppings, raw.toppings),
+    sauces: mergeList(def.sauces, raw.sauces),
+    presets: Array.isArray(raw.presets) && raw.presets.length ? raw.presets : def.presets,
+  };
+}
+
+export function evaluateCustomBurger(spec, builderConfig) {
+  const cfg = normalizeBurgerBuilderConfig(builderConfig);
+  if (!cfg.enabled) {
+    return { valid: false, error: 'مختبر تصميم البرجر 3D غير مفعّل حالياً' };
+  }
+  if (!spec || typeof spec !== 'object') {
+    return { valid: false, error: 'بيانات البرجر المخصّص غير مكتملة' };
+  }
+
+  const bun = cfg.buns.find((b) => b.id === spec.bunId && b.available !== false) || cfg.buns.find((b) => b.available !== false);
+  if (!bun) return { valid: false, error: 'لا يوجد نوع خبز متوفر حالياً' };
+
+  const proteinCounts = spec.proteins && typeof spec.proteins === 'object' ? spec.proteins : {};
+  const cheeseCounts = spec.cheeses && typeof spec.cheeses === 'object' ? spec.cheeses : {};
+  const toppingIds = Array.isArray(spec.toppings) ? [...new Set(spec.toppings)] : [];
+  const sauceIds = Array.isArray(spec.sauces) ? [...new Set(spec.sauces)] : [];
+  const isComboMeal = Boolean(spec.isComboMeal);
+  const customName = String(spec.customName || '')
+    .replace(/[<>]/g, '')
+    .trim()
+    .slice(0, 28);
+
+  let totalProteins = 0;
+  let unitPrice = cfg.basePrice + Number(bun.price || 0);
+  let totalCalories = Number(bun.calories ?? cfg.baseCalories);
+  let layerCount = 0;
+  const modifiers = [];
+  const addons = [];
+
+  modifiers.push({
+    groupId: 'builder-bun',
+    optionId: bun.id,
+    nameAr: bun.nameAr,
+    price: Number(bun.price || 0),
+  });
+
+  for (const [pid, rawCount] of Object.entries(proteinCounts)) {
+    const count = Math.max(0, Math.round(Number(rawCount) || 0));
+    if (count <= 0) continue;
+    const opt = cfg.proteins.find((p) => p.id === pid);
+    if (!opt || opt.available === false) {
+      return { valid: false, error: `المكوّن "${opt?.nameAr || pid}" غير متوفر حالياً` };
+    }
+    totalProteins += count;
+    unitPrice += Number(opt.price || 0) * count;
+    totalCalories += Number(opt.calories || 0) * count;
+    layerCount += count;
+    modifiers.push({
+      groupId: 'builder-protein',
+      optionId: opt.id,
+      nameAr: count > 1 ? `${count}× ${opt.nameAr}` : opt.nameAr,
+      price: Number(opt.price || 0) * count,
+    });
+  }
+
+  if (totalProteins < cfg.minProteins) {
+    return { valid: false, error: 'يرجى اختيار شريحة لحم أو دجاج واحدة على الأقل' };
+  }
+  if (totalProteins > cfg.maxProteins) {
+    return { valid: false, error: `الحد الأقصى للبروتين هو ${cfg.maxProteins} قطع` };
+  }
+
+  let totalCheeses = 0;
+  for (const [cid, rawCount] of Object.entries(cheeseCounts)) {
+    const count = Math.max(0, Math.round(Number(rawCount) || 0));
+    if (count <= 0) continue;
+    const opt = cfg.cheeses.find((c) => c.id === cid);
+    if (!opt || opt.available === false) {
+      return { valid: false, error: `الجبن "${opt?.nameAr || cid}" غير متوفر حالياً` };
+    }
+    totalCheeses += count;
+    unitPrice += Number(opt.price || 0) * count;
+    totalCalories += Number(opt.calories || 0) * count;
+    layerCount += count;
+    modifiers.push({
+      groupId: 'builder-cheese',
+      optionId: opt.id,
+      nameAr: count > 1 ? `${count}× ${opt.nameAr}` : opt.nameAr,
+      price: Number(opt.price || 0) * count,
+    });
+  }
+  if (totalCheeses > cfg.maxCheeses) {
+    return { valid: false, error: `الحد الأقصى للجبن هو ${cfg.maxCheeses} شرائح` };
+  }
+
+  for (const tid of toppingIds) {
+    const opt = cfg.toppings.find((t) => t.id === tid);
+    if (!opt || opt.available === false) {
+      return { valid: false, error: `الإضافة "${opt?.nameAr || tid}" غير متوفرة حالياً` };
+    }
+    unitPrice += Number(opt.price || 0);
+    totalCalories += Number(opt.calories || 0);
+    layerCount += 1;
+    addons.push({ id: opt.id, nameAr: opt.nameAr, price: Number(opt.price || 0) });
+  }
+
+  if (sauceIds.length > cfg.maxSauces) {
+    return { valid: false, error: `الحد الأقصى للصوصات هو ${cfg.maxSauces} صوصات` };
+  }
+  for (const sid of sauceIds) {
+    const opt = cfg.sauces.find((s) => s.id === sid);
+    if (!opt || opt.available === false) {
+      return { valid: false, error: `الصوص "${opt?.nameAr || sid}" غير متوفر حالياً` };
+    }
+    unitPrice += Number(opt.price || 0);
+    totalCalories += Number(opt.calories || 0);
+    layerCount += 1;
+    addons.push({ id: opt.id, nameAr: opt.nameAr, price: Number(opt.price || 0) });
+  }
+
+  if (isComboMeal) {
+    unitPrice += cfg.comboPrice;
+    totalCalories += cfg.comboCalories;
+    modifiers.push({
+      groupId: 'builder-combo',
+      optionId: 'combo-meal',
+      nameAr: 'وجبة كاملة (فنكر + مشروب بارد)',
+      price: cfg.comboPrice,
+    });
+  }
+
+  const titleAr = customName ? `برجر مخصّص 3D («${customName}»)` : 'برجر مخصّص 3D (اصنع برجرك)';
+
+  return {
+    valid: true,
+    unitPrice,
+    totalCalories,
+    layerCount,
+    customName,
+    titleAr,
+    modifiers,
+    addons,
+  };
+}
+
 export function normalizePlatformConfig(cfg) {
   return {
     ...INITIAL_PLATFORM_CONFIG,
@@ -268,6 +444,7 @@ export function normalizeTenantData(data) {
   const promoCodes = Array.isArray(base.promoCodes)
     ? base.promoCodes
     : structuredClone(INITIAL_STORE.promoCodes);
+  const burgerBuilder = normalizeBurgerBuilderConfig(base.burgerBuilder);
 
   return {
     storeInfo,
@@ -276,6 +453,7 @@ export function normalizeTenantData(data) {
     promoCodes,
     categories,
     modifierGroups,
+    burgerBuilder,
     addons,
     menu,
     nextOrderSeq: Number(base.nextOrderSeq) || 101,
@@ -697,6 +875,9 @@ export function sanitizeBootstrapPayload({ tenantMeta, tenantData, platform }) {
     branches: features.maxBranches > 1 ? tenantData.branches : tenantData.branches.slice(0, 1),
     categories: tenantData.categories,
     modifierGroups: tenantData.modifierGroups,
+    burgerBuilder: features.burgerBuilder
+      ? tenantData.burgerBuilder
+      : { ...(tenantData.burgerBuilder || DEFAULT_BURGER_BUILDER_CONFIG), enabled: false },
     addons: tenantData.addons,
     menu: tenantData.menu,
     baghdadAreas: BAGHDAD_NEIGHBORHOODS,

@@ -53,9 +53,12 @@ import {
 } from '../lib/tracking';
 import { buildStageCssVars, resolveStagePalette, STAGE_PALETTE_OPTIONS } from '../lib/stagePalette';
 import { locateFastGps } from '../lib/gps';
+import { evaluateCustomBurgerClient, serializeCustomBurgerKey } from '../lib/burgerBuilder';
 
 const loadBaghdadLocationPicker = () => import('./BaghdadLocationPicker');
 const BaghdadLocationPicker = lazy(loadBaghdadLocationPicker);
+const loadBurgerBuilderSheet = () => import('./BurgerBuilderSheet');
+const BurgerBuilderSheet = lazy(loadBurgerBuilderSheet);
 
 const PICKUP_SLOTS = [
   { id: 'asap', label: 'أقرب وقت' },
@@ -108,6 +111,7 @@ export function CustomerStorefront({
   branches = [],
   categories = [],
   modifierGroups = [],
+  burgerBuilder = null,
   addons = [],
   menu = [],
   baghdadAreas = [],
@@ -121,6 +125,7 @@ export function CustomerStorefront({
   initialCheckoutOpen = false,
   initialOfferId = '',
   initialPromoCode = '',
+  initialBuilderOpen = false,
 }) {
   const features = tenantMeta?.features || {};
   const isSuspendedOrExpired = Boolean(tenantMeta?.isExpired);
@@ -186,6 +191,8 @@ export function CustomerStorefront({
   // Vaul Bottom Sheets
   const [customizingItem, setCustomizingItem] = useState(null);
   const [editingCartKey, setEditingCartKey] = useState(null);
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [editingBuilderEntry, setEditingBuilderEntry] = useState(null);
   const [selectedModifiers, setSelectedModifiers] = useState({});
   const [selectedAddonIds, setSelectedAddonIds] = useState([]);
   const [selectedRemovals, setSelectedRemovals] = useState([]);
@@ -262,6 +269,16 @@ export function CustomerStorefront({
     return () => clearTimeout(t);
   }, [features.mapPicker, cart.length]);
 
+  // Preload 3D Burger Builder chunk silently after idle so opening it feels instantaneous
+  const canUseBurgerBuilder = Boolean(features.burgerBuilder && burgerBuilder?.enabled);
+  useEffect(() => {
+    if (!canUseBurgerBuilder) return;
+    const t = setTimeout(() => {
+      loadBurgerBuilderSheet().catch(() => {});
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [canUseBurgerBuilder]);
+
   useEffect(() => () => simpleGpsCancelRef.current?.(), []);
 
   // Persist customer checkout fields smoothly
@@ -299,11 +316,14 @@ export function CustomerStorefront({
       }
     }
 
-    if (initialOfferId) {
+    if (initialBuilderOpen && canUseBurgerBuilder) {
+      setEditingBuilderEntry(null);
+      setBuilderOpen(true);
+    } else if (initialOfferId) {
       const target = menu.find((m) => m.id === initialOfferId && m.available);
       if (target) openCustomizeSheet(target);
     }
-  }, [menu, initialCheckoutOpen, initialOfferId, cart.length, tenantSlug]);
+  }, [menu, initialCheckoutOpen, initialOfferId, initialBuilderOpen, canUseBurgerBuilder, cart.length, tenantSlug]);
 
   // Debounced Phone Loyalty Check (supports Arabic-Indic & Persian digits seamlessly)
   useEffect(() => {
@@ -435,6 +455,24 @@ export function CustomerStorefront({
   const cartItemsEnriched = useMemo(() => {
     return cart
       .map((entry) => {
+        if (entry.isCustomBurger || entry.itemId === '__custom_burger__') {
+          const ev = evaluateCustomBurgerClient(entry.customBurger, burgerBuilder);
+          return {
+            ...entry,
+            isCustomBurger: true,
+            item: {
+              id: '__custom_burger__',
+              nameAr: ev.titleAr,
+              price: ev.unitPrice,
+              available: Boolean(features.burgerBuilder && burgerBuilder?.enabled),
+            },
+            chosenModifiers: ev.modifiers,
+            chosenAddons: ev.addons,
+            removals: [],
+            unitTotal: ev.unitPrice,
+            lineTotal: ev.unitPrice * entry.quantity,
+          };
+        }
         const item = menu.find((m) => m.id === entry.itemId);
         if (!item) return null;
         const chosenModifiers = [];
@@ -466,7 +504,7 @@ export function CustomerStorefront({
         };
       })
       .filter(Boolean);
-  }, [cart, menu, modifierGroups, addons]);
+  }, [cart, menu, modifierGroups, addons, burgerBuilder, features.burgerBuilder]);
 
   const qtyByItem = useMemo(() => {
     const map = {};
@@ -649,6 +687,37 @@ export function CustomerStorefront({
       ];
     });
     if (!replaceKey) trackAddToCart(item, qty, unitTotal);
+  }
+
+  function addCustomBurgerToCart(customSpec, qty = 1, replaceKey = null) {
+    if (!canUseBurgerBuilder || isSuspendedOrExpired) return;
+    const ev = evaluateCustomBurgerClient(customSpec, burgerBuilder);
+    if (!ev.valid) return;
+    const key = serializeCustomBurgerKey(customSpec);
+    setCart((prev) => {
+      const base = replaceKey ? prev.filter((p) => p.key !== replaceKey) : prev;
+      const existing = base.find((p) => p.key === key);
+      if (existing) {
+        return base.map((p) => (p.key === key ? { ...p, quantity: p.quantity + qty } : p));
+      }
+      return [
+        ...base,
+        {
+          key,
+          itemId: '__custom_burger__',
+          isCustomBurger: true,
+          customBurger: customSpec,
+          modifierSelections: {},
+          addonIds: [],
+          removals: [],
+          quantity: qty,
+        },
+      ];
+    });
+    if (!replaceKey) {
+      trackAddToCart({ id: '__custom_burger__', nameAr: ev.titleAr, price: ev.unitPrice }, qty, ev.unitPrice);
+    }
+    toast.success(replaceKey ? `تم تحديث ${ev.titleAr} 🍔` : `تمت إضافة ${ev.titleAr} للسلة 🔥`);
   }
 
   function adjustPlainItem(item, delta) {
@@ -840,6 +909,7 @@ export function CustomerStorefront({
             modifierSelections: c.modifierSelections || {},
             addonIds: c.addonIds || [],
             removals: c.removals || [],
+            ...(c.isCustomBurger ? { customBurger: c.customBurger } : {}),
           })),
         }),
       });
@@ -940,6 +1010,57 @@ export function CustomerStorefront({
         ? 'border-[#141413] bg-[#141413] text-white'
         : 'border-[#E7E4DE] bg-white text-[#625E58]'
     );
+
+  // High-Impact Interactive 360° 3D Burger Builder Promo Banner (Across All 4 Themes!)
+  const render3DBurgerBuilderBanner = () => {
+    if (!canUseBurgerBuilder || isSuspendedOrExpired) return null;
+    return (
+      <div className="mb-5">
+        <button
+          type="button"
+          onClick={() => {
+            setEditingBuilderEntry(null);
+            setBuilderOpen(true);
+          }}
+          className={cn(
+            'group relative flex w-full items-center justify-between gap-3 overflow-hidden rounded-[26px] border p-4 text-right shadow-lg transition-transform active:scale-[0.99]',
+            isTwoGuys
+              ? 'border-[var(--stage-cta-bg,#FFB020)]/45 bg-gradient-to-l from-[var(--stage-card,#22503F)] via-[var(--stage-deep,#10291F)] to-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)]'
+              : 'border-[#141413]/15 bg-gradient-to-l from-[#1C0F0D] via-[#5C0C0C] to-[#8E1616] text-white'
+          )}
+        >
+          <div className="min-w-0 flex-1">
+            <div className="inline-flex items-center gap-1 rounded-full bg-[#FFB020] px-2.5 py-0.5 text-[10px] font-black text-[#1D0B09]">
+              <Sparkle size={11} weight="fill" />
+              <span>جديد · تفاعلي 360° 3D</span>
+            </div>
+            <h3 className="mt-1.5 m-0 text-[16px] font-black leading-snug text-white">
+              {burgerBuilder?.titleAr || 'اصنع برجرك بنفسك 3D'}
+            </h3>
+            <p className="mt-0.5 m-0 text-[11.5px] leading-relaxed text-white/80">
+              {burgerBuilder?.subtitleAr || 'فرّ البرجر 360° بيدك، فكّك الطبقات، وسمِّه باسمك!'}
+            </p>
+            <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-extrabold text-[#FFB020] ring-1 ring-white/15">
+              <span>ابتداءً من {formatIQD(burgerBuilder?.basePrice || 3000)}</span>
+              <span>·</span>
+              <span>صمّم برجرك الآن ←</span>
+            </div>
+          </div>
+
+          <div className="relative grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-black/25 ring-1 ring-white/15">
+            <img
+              src="/images/cutouts/jamr-monster.webp"
+              alt="اصنع برجرك 3D"
+              className="stage-cutout-shadow h-18 w-18 object-contain transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-6"
+            />
+            <span className="absolute -bottom-1.5 rounded-full bg-[#FFB020] px-1.5 py-0.5 font-mono text-[9px] font-black text-[#1D0B09] shadow-sm">
+              360°
+            </span>
+          </div>
+        </button>
+      </div>
+    );
+  };
 
   // Subtle Viral Platform Badge (only on Dhiyafa 25k plan when !hidePlatformBadge)
   const renderViralBadge = () => {
@@ -1239,6 +1360,7 @@ export function CustomerStorefront({
 
         {/* Divided Menu List */}
         <section className="divide-y divide-[#ECEAE4] px-4">
+          <div className="pt-4">{render3DBurgerBuilderBanner()}</div>
           {visibleMenu.map((item) => {
             const qty = qtyByItem[item.id] || 0;
             const isPromo = Boolean(item.originalPrice);
@@ -1696,6 +1818,7 @@ export function CustomerStorefront({
         )}
 
         {/* Borderless Menu Sections */}
+        <div className="px-4 pt-3">{render3DBurgerBuilderBanner()}</div>
         {groupedSections.map((sec) => (
           <section key={sec.id} className="pt-4">
             <div className="flex items-baseline justify-between px-4 pb-1">
@@ -2068,6 +2191,7 @@ export function CustomerStorefront({
 
           {/* 2-Column Protruding Circular Cutout Cards + Solo Full-Width Card */}
           <div className="space-y-7 pt-2">
+            {render3DBurgerBuilderBanner()}
             {groupedSections.map((sec) => {
               const secStart = runningIdx + 1;
               const secEnd = runningIdx + sec.items.length;
@@ -2546,6 +2670,7 @@ export function CustomerStorefront({
 
           {/* ==================== 2-COLUMN OUT-OF-BOUNDS 3D PEDESTAL CARDS ==================== */}
           <div className="space-y-8 pt-2">
+            {render3DBurgerBuilderBanner()}
             {groupedSections.map((sec) => (
               <section key={sec.id}>
                 <div className="mb-1 flex items-baseline justify-between">
@@ -3448,22 +3573,37 @@ export function CustomerStorefront({
                     <span className="tabular text-xs font-bold text-[var(--brand-accent)]">
                       {formatIQD(entry.lineTotal)}
                     </span>
-                    {entry.item.available &&
+                    {entry.isCustomBurger ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingBuilderEntry(entry);
+                          setBuilderOpen(true);
+                        }}
+                        className={cn(
+                          'inline-flex items-center gap-1 text-[11px] font-bold underline underline-offset-2 opacity-85 hover:opacity-100',
+                          isTwoGuys ? 'text-[#FFB020]' : 'text-[#C8281D]'
+                        )}
+                      >
+                        <PencilSimple size={12} weight="bold" />
+                        <span>تعديل التصميم 3D</span>
+                      </button>
+                    ) : entry.item.available &&
                       (getModifierGroupsForItem(entry.item).length > 0 ||
                         getAddonsForItem(entry.item).length > 0 ||
-                        entry.item.removableIngredients?.length > 0) && (
-                        <button
-                          type="button"
-                          onClick={() => openCustomizeSheet(entry.item, entry)}
-                          className={cn(
-                            'inline-flex items-center gap-1 text-[11px] font-bold underline underline-offset-2 opacity-80 hover:opacity-100',
-                            isTwoGuys ? 'text-[var(--stage-text,#F6EFE4)]' : 'text-[#625E58]'
-                          )}
-                        >
-                          <PencilSimple size={12} weight="bold" />
-                          <span>تعديل</span>
-                        </button>
-                      )}
+                        entry.item.removableIngredients?.length > 0) ? (
+                      <button
+                        type="button"
+                        onClick={() => openCustomizeSheet(entry.item, entry)}
+                        className={cn(
+                          'inline-flex items-center gap-1 text-[11px] font-bold underline underline-offset-2 opacity-80 hover:opacity-100',
+                          isTwoGuys ? 'text-[var(--stage-text,#F6EFE4)]' : 'text-[#625E58]'
+                        )}
+                      >
+                        <PencilSimple size={12} weight="bold" />
+                        <span>تعديل</span>
+                      </button>
+                    ) : null}
                   </div>
                 </div>
 
@@ -4243,6 +4383,30 @@ export function CustomerStorefront({
           </form>
         )}
       </BottomSheet>
+
+      {/* ==================== LAZY 360° INTERACTIVE 3D BURGER BUILDER ==================== */}
+      {canUseBurgerBuilder && builderOpen && (
+        <Suspense fallback={null}>
+          <BurgerBuilderSheet
+            open={builderOpen}
+            onOpenChange={(nextOpen) => {
+              setBuilderOpen(nextOpen);
+              if (!nextOpen) setEditingBuilderEntry(null);
+            }}
+            builderConfig={burgerBuilder}
+            storeInfo={storeInfo}
+            tone={sheetTone}
+            styleVars={stageStyleVars}
+            initialSpec={editingBuilderEntry?.customBurger || null}
+            initialQty={editingBuilderEntry?.quantity || 1}
+            isEditing={Boolean(editingBuilderEntry)}
+            onConfirm={(spec, qty) => {
+              addCustomBurgerToCart(spec, qty, editingBuilderEntry?.key || null);
+              setEditingBuilderEntry(null);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* ==================== FLOATING ACTIVE TRACKED ORDER PILL ==================== */}
       {trackedOrder &&

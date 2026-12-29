@@ -243,6 +243,7 @@ export function AdminDashboard({
   onLogout,
   storeInfo,
   settings,
+  burgerBuilder = null,
   categories = [],
   menu = [],
   orders = [],
@@ -296,6 +297,9 @@ export function AdminDashboard({
   const [priceDrafts, setPriceDrafts] = useState({});
   const [uploadingItemId, setUploadingItemId] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
+  const [builderDraft, setBuilderDraft] = useState(burgerBuilder);
+  const [builderExpanded, setBuilderExpanded] = useState(false);
+  const [savingBuilder, setSavingBuilder] = useState(false);
   const [newItem, setNewItem] = useState({
     nameAr: '',
     nameEn: '',
@@ -345,6 +349,10 @@ export function AdminDashboard({
   useEffect(() => {
     setSettingsDraft(settings);
   }, [settings]);
+
+  useEffect(() => {
+    if (burgerBuilder) setBuilderDraft(burgerBuilder);
+  }, [burgerBuilder]);
 
   useEffect(() => {
     setBrandDraft(storeInfo);
@@ -946,6 +954,24 @@ export function AdminDashboard({
       toast.error(err.message);
     } finally {
       setSavingSettings(false);
+    }
+  }
+
+  async function saveBurgerBuilderConfig(nextDraft = builderDraft) {
+    if (!nextDraft) return;
+    setSavingBuilder(true);
+    try {
+      const res = await apiRequest(`/api/s/${tenantSlug}/burger-builder`, {
+        method: 'PATCH',
+        body: JSON.stringify(nextDraft),
+      });
+      if (res.burgerBuilder) setBuilderDraft(res.burgerBuilder);
+      await onSyncNow?.();
+      toast.success('تم حفظ إعدادات مختبر البرجر 3D بنجاح');
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setSavingBuilder(false);
     }
   }
 
@@ -1738,6 +1764,158 @@ export function AdminDashboard({
         {/* ==================== TAB 2: MENU EDITOR ==================== */}
         {activeTab === 'menu' && (
           <div className="space-y-3">
+            {/* 3D Interactive Burger Builder Studio Admin Control */}
+            {features.burgerBuilder && builderDraft && (
+              <div className="rounded-2xl border border-[#E7E4DE] bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-sm font-extrabold text-[#141413]">
+                      <span>🍔 مختبر تصميم البرجر 3D (360°)</span>
+                      <span className="rounded-full bg-[#FEF7EC] px-2 py-0.5 text-[10px] font-extrabold text-[#B45309]">
+                        تفاعلي
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[#625E58]">
+                      اسمح للزبائن ببناء وتدوير برجرهم 360° والتحكم بأسعار وتوفر كل مكوّن
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <Switch
+                      checked={builderDraft.enabled !== false}
+                      onCheckedChange={(checked) => {
+                        const next = { ...builderDraft, enabled: checked };
+                        setBuilderDraft(next);
+                        saveBurgerBuilderConfig(next);
+                      }}
+                      aria-label="تفعيل مختبر البرجر 3D"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setBuilderExpanded((v) => !v)}
+                    >
+                      {builderExpanded ? 'إخفاء التفاصيل' : 'تعديل الأسعار والمكونات'}
+                    </Button>
+                  </div>
+                </div>
+
+                {builderExpanded && (
+                  <div className="mt-4 space-y-3 border-t border-[#ECEAE4] pt-3">
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-bold text-[#625E58]">
+                          سعر الأساس (د.ع)
+                        </label>
+                        <input
+                          type="number"
+                          step={250}
+                          value={builderDraft.basePrice ?? 3000}
+                          onChange={(e) =>
+                            setBuilderDraft({ ...builderDraft, basePrice: Number(e.target.value) || 0 })
+                          }
+                          className="ltr-num h-9 w-full rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] px-2.5 font-mono text-xs font-bold outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-bold text-[#625E58]">
+                          ترقية وجبة كاملة
+                        </label>
+                        <input
+                          type="number"
+                          step={250}
+                          value={builderDraft.comboPrice ?? 2500}
+                          onChange={(e) =>
+                            setBuilderDraft({ ...builderDraft, comboPrice: Number(e.target.value) || 0 })
+                          }
+                          className="ltr-num h-9 w-full rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] px-2.5 font-mono text-xs font-bold outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-bold text-[#625E58]">
+                          أقصى عدد شرائح
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={8}
+                          value={builderDraft.maxProteins ?? 5}
+                          onChange={(e) =>
+                            setBuilderDraft({ ...builderDraft, maxProteins: Number(e.target.value) || 5 })
+                          }
+                          className="ltr-num h-9 w-full rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] px-2.5 font-mono text-xs font-bold outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {[
+                      { key: 'buns', title: 'الخبز' },
+                      { key: 'proteins', title: 'البروتين (اللحم والدجاج)' },
+                      { key: 'cheeses', title: 'الجبن' },
+                      { key: 'toppings', title: 'الإضافات والخضار' },
+                      { key: 'sauces', title: 'الصوصات' },
+                    ].map((grp) => (
+                      <div key={grp.key} className="space-y-1.5">
+                        <div className="text-[11px] font-extrabold text-[#141413]">{grp.title}</div>
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {(builderDraft[grp.key] || []).map((opt) => (
+                            <div
+                              key={opt.id}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-[#ECEAE4] bg-[#FAF9F7] px-2.5 py-1.5"
+                            >
+                              <span className="truncate text-[11.5px] font-bold text-[#141413]">
+                                {opt.nameAr}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  step={250}
+                                  value={opt.price}
+                                  onChange={(e) => {
+                                    const nextPrice = Math.max(0, Number(e.target.value) || 0);
+                                    setBuilderDraft((prev) => ({
+                                      ...prev,
+                                      [grp.key]: (prev[grp.key] || []).map((x) =>
+                                        x.id === opt.id ? { ...x, price: nextPrice } : x
+                                      ),
+                                    }));
+                                  }}
+                                  className="ltr-num h-7 w-16 rounded-lg border border-[#E7E4DE] bg-white px-1.5 font-mono text-[11px] font-bold outline-none"
+                                />
+                                <Switch
+                                  checked={opt.available !== false}
+                                  onCheckedChange={(val) =>
+                                    setBuilderDraft((prev) => ({
+                                      ...prev,
+                                      [grp.key]: (prev[grp.key] || []).map((x) =>
+                                        x.id === opt.id ? { ...x, available: val } : x
+                                      ),
+                                    }))
+                                  }
+                                  aria-label={`توفر ${opt.nameAr}`}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+
+                    <Button
+                      type="button"
+                      variant="brand"
+                      size="sm"
+                      disabled={savingBuilder}
+                      onClick={() => saveBurgerBuilderConfig(builderDraft)}
+                      className="w-full"
+                    >
+                      {savingBuilder ? 'جاري الحفظ...' : 'حفظ إعدادات مختبر البرجر 3D'}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-semibold text-[#625E58]">
                 يمكنك تغيير سعر وتوفّر وصورة كل صنف مباشرة
@@ -3212,6 +3390,21 @@ export function AdminDashboard({
                 <Copy size={15} weight="bold" />
                 <span>نسخ رابط بايو الإنستغرام</span>
               </button>
+
+              {features.burgerBuilder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const builderLink = `${publicMenuUrl}?builder=1&utm_source=ig&utm_medium=paid`;
+                    navigator.clipboard?.writeText(builderLink);
+                    toast.success('تم نسخ رابط إعلان مختبر البرجر 3D (?builder=1)');
+                  }}
+                  className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#F6D6A4] bg-[#FEF7EC] text-xs font-extrabold text-[#B45309]"
+                >
+                  <Sparkle size={15} weight="fill" />
+                  <span>نسخ رابط إعلان «اصنع برجرك 3D» (?builder=1)</span>
+                </button>
+              )}
 
               {menu[0] && (
                 <button

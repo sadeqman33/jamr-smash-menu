@@ -1,4 +1,4 @@
-export const SHOWROOM_SEED_VERSION = 6;
+export const SHOWROOM_SEED_VERSION = 7;
 
 export const PLAN_FEATURES = {
   dhiyafa: {
@@ -8,6 +8,7 @@ export const PLAN_FEATURES = {
     pixels: false,
     capi: false,
     advancedModifiers: false,
+    burgerBuilder: false,
     promoCodes: false,
     loyalty: false,
     qrPager: false,
@@ -25,6 +26,7 @@ export const PLAN_FEATURES = {
     pixels: true,
     capi: false,
     advancedModifiers: true,
+    burgerBuilder: true,
     promoCodes: true,
     loyalty: false,
     qrPager: true,
@@ -42,6 +44,7 @@ export const PLAN_FEATURES = {
     pixels: true,
     capi: true,
     advancedModifiers: true,
+    burgerBuilder: true,
     promoCodes: true,
     loyalty: true,
     qrPager: true,
@@ -59,6 +62,7 @@ export const PLAN_FEATURES = {
     pixels: true,
     capi: true,
     advancedModifiers: true,
+    burgerBuilder: true,
     promoCodes: true,
     loyalty: true,
     qrPager: true,
@@ -105,6 +109,7 @@ export const PLAN_CATALOG = [
     features: PLAN_FEATURES.azeema,
     highlightsAr: [
       'كل مميزات مَعزَب ضيافة + إخفاء شعار المنصة بالكامل',
+      'مختبر تصميم البرجر التفاعلي 3D (فرّ البرجر 360°، فكّك الطبقات، وسمِّه باسمك)',
       'البيجر الرقمي بالـ QR لاستلام الصالة والسيارة بدون أجهزة هزازة',
       'خريطة بغداد التفاعلية + لصق رابط Google Maps/Waze وتسعير المسافة',
       'ربط Meta Pixel + TikTok Pixel + تخصيص الوجبات وأكواد الخصم',
@@ -227,6 +232,99 @@ export const DEFAULT_MODIFIER_GROUPS = [
   },
 ];
 
+export const DEFAULT_BURGER_BUILDER_CONFIG = {
+  enabled: true,
+  titleAr: 'اصنع برجرك بنفسك 3D',
+  subtitleAr: 'فرّ البرجر 360° بيدك، فكّك الطبقات، وسمِّه باسمك!',
+  basePrice: 3000,
+  baseCalories: 210,
+  minProteins: 1,
+  maxProteins: 5,
+  maxCheeses: 4,
+  maxSauces: 4,
+  comboPrice: 2500,
+  comboCalories: 420,
+  buns: [
+    { id: 'brioche', nameAr: 'خبز بريوش بالزبدة والسمسم', price: 0, calories: 210, available: true },
+    { id: 'potato', nameAr: 'خبز البطاطا الذهبي الطري', price: 500, calories: 200, available: true },
+    { id: 'charcoal', nameAr: 'خبز بريوش أسود فحمي', price: 750, calories: 215, available: true },
+    { id: 'keto-lettuce', nameAr: 'لفّة خس كيتو (بدون خبز)', price: 0, calories: 25, available: true },
+  ],
+  proteins: [
+    { id: 'smash-beef', nameAr: 'شريحة سماش لحم عراقي', price: 3500, calories: 280, available: true },
+    { id: 'crispy-chicken', nameAr: 'صدر دجاج كرسبي ذهبي', price: 3500, calories: 290, available: true },
+    { id: 'grilled-chicken', nameAr: 'صدر دجاج مشوي عالجمر', price: 3500, calories: 210, available: true },
+  ],
+  cheeses: [
+    { id: 'cheddar', nameAr: 'شريحة شيدر ذائبة', price: 1000, calories: 85, available: true },
+    { id: 'swiss', nameAr: 'جبن سويسري إيمينتال', price: 1250, calories: 90, available: true },
+    { id: 'cheese-sauce', nameAr: 'غرقها صوص شيدر ذائب', price: 1250, calories: 110, available: true },
+  ],
+  toppings: [
+    { id: 'lettuce', nameAr: 'خس مقرمش طازج', price: 0, calories: 10, available: true },
+    { id: 'tomato', nameAr: 'شرائح طماطم طازجة', price: 0, calories: 15, available: true },
+    { id: 'pickles', nameAr: 'مخلل مقرمش', price: 0, calories: 10, available: true },
+    { id: 'jalapeno', nameAr: 'هالبينو حار', price: 0, calories: 10, spicy: true, available: true },
+    { id: 'caramelized-onion', nameAr: 'بصل مكرمل بالزبدة', price: 500, calories: 65, available: true },
+    { id: 'onion-rings', nameAr: 'حلقات بصل مقرمشة بالداخل', price: 1000, calories: 140, available: true },
+    { id: 'mushroom', nameAr: 'مشروم مشوي بالزبدة', price: 1000, calories: 55, available: true },
+    { id: 'beef-bacon', nameAr: 'بيكون بقري مدخن حلال', price: 1500, calories: 130, available: true },
+    { id: 'coleslaw', nameAr: 'كول سلو كريمي', price: 500, calories: 75, available: true },
+  ],
+  sauces: [
+    { id: 'jamr-secret', nameAr: 'صوص جَمْر المدخن السري', price: 750, calories: 110, color: '#E05A2B', available: true },
+    { id: 'dynamite', nameAr: 'صوص داينمايت حار', price: 750, calories: 120, color: '#F27427', spicy: true, available: true },
+    { id: 'truffle-mayo', nameAr: 'مايو ترفل أسود فاخر', price: 1000, calories: 130, color: '#EFE8D8', flecks: '#231F1E', available: true },
+    { id: 'smoky-bbq', nameAr: 'باربيكيو مدخن', price: 750, calories: 95, color: '#4A180D', available: true },
+    { id: 'garlic-mayo', nameAr: 'ثومية كريمية', price: 750, calories: 120, color: '#F8F4E6', available: true },
+    { id: 'honey-mustard', nameAr: 'هوني ماسترد', price: 750, calories: 100, color: '#E5A922', available: true },
+    { id: 'ranch', nameAr: 'صوص رانش بالأعشاب', price: 750, calories: 115, color: '#F3F2EC', flecks: '#2D6A4F', available: true },
+    { id: 'buffalo', nameAr: 'صوص بافلو ناري', price: 750, calories: 70, color: '#D92B18', spicy: true, available: true },
+  ],
+  presets: [
+    {
+      id: 'double-monster',
+      nameAr: '🔥 وحش السماش',
+      bunId: 'brioche',
+      proteins: { 'smash-beef': 2 },
+      cheeses: { cheddar: 2 },
+      toppings: ['caramelized-onion', 'pickles'],
+      sauces: ['jamr-secret'],
+      isComboMeal: false,
+    },
+    {
+      id: 'mix-crunch',
+      nameAr: '🍗 مكس لحم وكرسبي',
+      bunId: 'potato',
+      proteins: { 'smash-beef': 1, 'crispy-chicken': 1 },
+      cheeses: { cheddar: 1, 'cheese-sauce': 1 },
+      toppings: ['lettuce', 'jalapeno', 'onion-rings'],
+      sauces: ['dynamite'],
+      isComboMeal: false,
+    },
+    {
+      id: 'black-truffle',
+      nameAr: '🖤 بلاك ترفل',
+      bunId: 'charcoal',
+      proteins: { 'smash-beef': 2 },
+      cheeses: { swiss: 2 },
+      toppings: ['mushroom', 'caramelized-onion'],
+      sauces: ['truffle-mayo'],
+      isComboMeal: false,
+    },
+    {
+      id: 'keto-gym',
+      nameAr: '🥬 كيتو بروتين',
+      bunId: 'keto-lettuce',
+      proteins: { 'grilled-chicken': 2 },
+      cheeses: { swiss: 1 },
+      toppings: ['lettuce', 'tomato', 'pickles'],
+      sauces: ['ranch'],
+      isComboMeal: false,
+    },
+  ],
+};
+
 const minsAgo = (m) => new Date(Date.now() - 1000 * 60 * m).toISOString();
 const daysAgo = (d) => new Date(Date.now() - 1000 * 60 * 60 * 24 * d).toISOString();
 
@@ -339,6 +437,7 @@ export const INITIAL_STORE = {
     { id: 'drinks', nameAr: 'المشروبات والحلو', nameEn: 'Drinks & Sweets' },
   ],
   modifierGroups: DEFAULT_MODIFIER_GROUPS,
+  burgerBuilder: DEFAULT_BURGER_BUILDER_CONFIG,
   addons: [
     { id: 'addon-cheese', nameAr: 'شريحة شيدر إضافية', price: 750, categories: ['burgers', 'chicken', 'boxes', 'sides'], excludeItemIds: ['mozzarella-sticks', 'crispy-onion-rings'] },
     { id: 'addon-jamr-sauce', nameAr: 'صوص جَمْر المدخن', price: 750, categories: ['burgers', 'chicken', 'boxes', 'sides'] },

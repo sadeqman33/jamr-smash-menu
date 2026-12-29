@@ -21,18 +21,19 @@ function parseLocation() {
   const stageColor = params.get('stageColor') || '';
   const offerId = params.get('offer') || '';
   const promoCode = params.get('promo') || '';
+  const openBuilder = params.get('builder') === '1';
 
   if (pathname === '/super-admin') {
-    return { view: 'super-admin', slug: null, previewTheme, stageColor, offerId, promoCode, isCheckout: false };
+    return { view: 'super-admin', slug: null, previewTheme, stageColor, offerId, promoCode, openBuilder, isCheckout: false };
   }
   if (pathname === '/admin') {
-    return { view: 'admin', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, isCheckout: false };
+    return { view: 'admin', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, isCheckout: false };
   }
   if (pathname === '/demo') {
-    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, isCheckout: false };
+    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, isCheckout: false };
   }
   if (pathname === '/checkout') {
-    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, isCheckout: true };
+    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, isCheckout: true };
   }
 
   const tenantPagerMatch = pathname.match(/^\/s\/([a-z0-9-]+)\/pager\/([A-Za-z0-9-]+)$/i);
@@ -98,11 +99,12 @@ function parseLocation() {
       stageColor,
       offerId,
       promoCode,
+      openBuilder,
       isCheckout: false,
     };
   }
 
-  return { view: 'landing', slug: null, previewTheme, stageColor, offerId, promoCode, isCheckout: false };
+  return { view: 'landing', slug: null, previewTheme, stageColor, offerId, promoCode, openBuilder, isCheckout: false };
 }
 
 const EMPTY_STATS = {
@@ -538,6 +540,7 @@ export default function App() {
           }}
           storeInfo={bootData.storeInfo}
           settings={bootData.settings}
+          burgerBuilder={bootData.burgerBuilder}
           categories={bootData.categories}
           menu={bootData.menu}
           orders={orders}
@@ -562,6 +565,7 @@ export default function App() {
           branches={bootData.branches}
           categories={bootData.categories}
           modifierGroups={bootData.modifierGroups}
+          burgerBuilder={bootData.burgerBuilder}
           addons={bootData.addons}
           menu={bootData.menu}
           baghdadAreas={bootData.baghdadAreas}
@@ -578,6 +582,7 @@ export default function App() {
           initialCheckoutOpen={loc.isCheckout}
           initialOfferId={loc.offerId}
           initialPromoCode={loc.promoCode}
+          initialBuilderOpen={Boolean(loc.openBuilder)}
         />
       )}
     </>
