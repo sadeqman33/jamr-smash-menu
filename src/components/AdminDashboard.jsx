@@ -967,7 +967,7 @@ export function AdminDashboard({
       });
       if (res.burgerBuilder) setBuilderDraft(res.burgerBuilder);
       await onSyncNow?.();
-      toast.success('تم حفظ إعدادات مختبر البرجر 3D بنجاح');
+      toast.success('تم حفظ إعدادات «اصنع برجرك بنفسك» بنجاح');
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -1764,19 +1764,19 @@ export function AdminDashboard({
         {/* ==================== TAB 2: MENU EDITOR ==================== */}
         {activeTab === 'menu' && (
           <div className="space-y-3">
-            {/* 3D Interactive Burger Builder Studio Admin Control */}
+            {/* Interactive Stacked-Photo Burger Builder Studio Admin Control */}
             {features.burgerBuilder && builderDraft && (
               <div className="rounded-2xl border border-[#E7E4DE] bg-white p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 text-sm font-extrabold text-[#141413]">
-                      <span>🍔 مختبر تصميم البرجر 3D (360°)</span>
+                      <span>🍔 اصنع برجرك بنفسك (طبقات حقيقية)</span>
                       <span className="rounded-full bg-[#FEF7EC] px-2 py-0.5 text-[10px] font-extrabold text-[#B45309]">
                         تفاعلي
                       </span>
                     </div>
                     <div className="mt-0.5 text-[11px] text-[#625E58]">
-                      اسمح للزبائن ببناء وتدوير برجرهم 360° والتحكم بأسعار وتوفر كل مكوّن
+                      اسمح للزبائن ببناء برجرهم طبقة بطبقة مع التحكم بأسعار وتوفر كل مكوّن
                     </div>
                   </div>
                   <div className="flex items-center gap-2.5">
@@ -1787,7 +1787,7 @@ export function AdminDashboard({
                         setBuilderDraft(next);
                         saveBurgerBuilderConfig(next);
                       }}
-                      aria-label="تفعيل مختبر البرجر 3D"
+                      aria-label="تفعيل اصنع برجرك بنفسك"
                     />
                     <Button
                       type="button"
@@ -1909,7 +1909,7 @@ export function AdminDashboard({
                       onClick={() => saveBurgerBuilderConfig(builderDraft)}
                       className="w-full"
                     >
-                      {savingBuilder ? 'جاري الحفظ...' : 'حفظ إعدادات مختبر البرجر 3D'}
+                      {savingBuilder ? 'جاري الحفظ...' : 'حفظ إعدادات اصنع برجرك'}
                     </Button>
                   </div>
                 )}
@@ -3397,12 +3397,12 @@ export function AdminDashboard({
                   onClick={() => {
                     const builderLink = `${publicMenuUrl}?builder=1&utm_source=ig&utm_medium=paid`;
                     navigator.clipboard?.writeText(builderLink);
-                    toast.success('تم نسخ رابط إعلان مختبر البرجر 3D (?builder=1)');
+                    toast.success('تم نسخ رابط إعلان «اصنع برجرك بنفسك» (?builder=1)');
                   }}
                   className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#F6D6A4] bg-[#FEF7EC] text-xs font-extrabold text-[#B45309]"
                 >
                   <Sparkle size={15} weight="fill" />
-                  <span>نسخ رابط إعلان «اصنع برجرك 3D» (?builder=1)</span>
+                  <span>نسخ رابط إعلان «اصنع برجرك بنفسك» (?builder=1)</span>
                 </button>
               )}
 

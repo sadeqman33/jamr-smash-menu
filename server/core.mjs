@@ -241,7 +241,7 @@ export function normalizeBurgerBuilderConfig(raw) {
 export function evaluateCustomBurger(spec, builderConfig) {
   const cfg = normalizeBurgerBuilderConfig(builderConfig);
   if (!cfg.enabled) {
-    return { valid: false, error: 'مختبر تصميم البرجر 3D غير مفعّل حالياً' };
+    return { valid: false, error: 'ميزة «اصنع برجرك بنفسك» غير مفعّلة حالياً' };
   }
   if (!spec || typeof spec !== 'object') {
     return { valid: false, error: 'بيانات البرجر المخصّص غير مكتملة' };
@@ -359,7 +359,7 @@ export function evaluateCustomBurger(spec, builderConfig) {
     });
   }
 
-  const titleAr = customName ? `برجر مخصّص 3D («${customName}»)` : 'برجر مخصّص 3D (اصنع برجرك)';
+  const titleAr = customName ? `برجر مخصّص («${customName}»)` : 'برجر مخصّص (اصنع برجرك)';
 
   return {
     valid: true,

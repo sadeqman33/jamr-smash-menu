@@ -1,4 +1,4 @@
-export const SHOWROOM_SEED_VERSION = 7;
+export const SHOWROOM_SEED_VERSION = 8;
 
 export const PLAN_FEATURES = {
   dhiyafa: {
@@ -109,7 +109,7 @@ export const PLAN_CATALOG = [
     features: PLAN_FEATURES.azeema,
     highlightsAr: [
       'كل مميزات مَعزَب ضيافة + إخفاء شعار المنصة بالكامل',
-      'مختبر تصميم البرجر التفاعلي 3D (فرّ البرجر 360°، فكّك الطبقات، وسمِّه باسمك)',
+      'مختبر «اصنع برجرك بنفسك» التفاعلي بصور حقيقية طبقة بطبقة وبطاقة ستوري باسم الزبون',
       'البيجر الرقمي بالـ QR لاستلام الصالة والسيارة بدون أجهزة هزازة',
       'خريطة بغداد التفاعلية + لصق رابط Google Maps/Waze وتسعير المسافة',
       'ربط Meta Pixel + TikTok Pixel + تخصيص الوجبات وأكواد الخصم',
@@ -234,8 +234,8 @@ export const DEFAULT_MODIFIER_GROUPS = [
 
 export const DEFAULT_BURGER_BUILDER_CONFIG = {
   enabled: true,
-  titleAr: 'اصنع برجرك بنفسك 3D',
-  subtitleAr: 'فرّ البرجر 360° بيدك، فكّك الطبقات، وسمِّه باسمك!',
+  titleAr: 'اصنع برجرك بنفسك',
+  subtitleAr: 'اختار الخبز واللحم والجبن والصوصات وشوف برجرك ينبني قدّامك طبقة بطبقة!',
   basePrice: 3000,
   baseCalories: 210,
   minProteins: 1,

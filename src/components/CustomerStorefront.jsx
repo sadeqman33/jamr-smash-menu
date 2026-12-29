@@ -269,7 +269,7 @@ export function CustomerStorefront({
     return () => clearTimeout(t);
   }, [features.mapPicker, cart.length]);
 
-  // Preload 3D Burger Builder chunk silently after idle so opening it feels instantaneous
+  // Preload Burger Builder sheet chunk silently after idle so opening it feels instantaneous
   const canUseBurgerBuilder = Boolean(features.burgerBuilder && burgerBuilder?.enabled);
   useEffect(() => {
     if (!canUseBurgerBuilder) return;
@@ -1011,7 +1011,7 @@ export function CustomerStorefront({
         : 'border-[#E7E4DE] bg-white text-[#625E58]'
     );
 
-  // High-Impact Interactive 360° 3D Burger Builder Promo Banner (Across All 4 Themes!)
+  // High-Impact Interactive Stacked-Photo Burger Builder Promo Banner (Across All 4 Themes!)
   const render3DBurgerBuilderBanner = () => {
     if (!canUseBurgerBuilder || isSuspendedOrExpired) return null;
     return (
@@ -1032,13 +1032,13 @@ export function CustomerStorefront({
           <div className="min-w-0 flex-1">
             <div className="inline-flex items-center gap-1 rounded-full bg-[#FFB020] px-2.5 py-0.5 text-[10px] font-black text-[#1D0B09]">
               <Sparkle size={11} weight="fill" />
-              <span>جديد · تفاعلي 360° 3D</span>
+              <span>جديد · طبقة بطبقة على ذوقك</span>
             </div>
             <h3 className="mt-1.5 m-0 text-[16px] font-black leading-snug text-white">
-              {burgerBuilder?.titleAr || 'اصنع برجرك بنفسك 3D'}
+              {burgerBuilder?.titleAr || 'اصنع برجرك بنفسك'}
             </h3>
             <p className="mt-0.5 m-0 text-[11.5px] leading-relaxed text-white/80">
-              {burgerBuilder?.subtitleAr || 'فرّ البرجر 360° بيدك، فكّك الطبقات، وسمِّه باسمك!'}
+              {burgerBuilder?.subtitleAr || 'اختار الخبز واللحم والجبن والصوصات وشوف برجرك ينبني قدّامك طبقة بطبقة!'}
             </p>
             <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-extrabold text-[#FFB020] ring-1 ring-white/15">
               <span>ابتداءً من {formatIQD(burgerBuilder?.basePrice || 3000)}</span>
@@ -1047,14 +1047,14 @@ export function CustomerStorefront({
             </div>
           </div>
 
-          <div className="relative grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-black/25 ring-1 ring-white/15">
+          <div className="relative grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-[#FFF7EE] ring-1 ring-white/25">
             <img
               src="/images/cutouts/jamr-monster.webp"
-              alt="اصنع برجرك 3D"
-              className="stage-cutout-shadow h-18 w-18 object-contain transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-6"
+              alt="اصنع برجرك بنفسك"
+              className="stage-cutout-shadow h-18 w-18 object-contain transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-3"
             />
-            <span className="absolute -bottom-1.5 rounded-full bg-[#FFB020] px-1.5 py-0.5 font-mono text-[9px] font-black text-[#1D0B09] shadow-sm">
-              360°
+            <span className="absolute -bottom-1.5 rounded-full bg-[#FFB020] px-2 py-0.5 text-[9px] font-black text-[#1D0B09] shadow-sm">
+              على ذوقك
             </span>
           </div>
         </button>
@@ -3586,7 +3586,7 @@ export function CustomerStorefront({
                         )}
                       >
                         <PencilSimple size={12} weight="bold" />
-                        <span>تعديل التصميم 3D</span>
+                        <span>تعديل التصميم</span>
                       </button>
                     ) : entry.item.available &&
                       (getModifierGroupsForItem(entry.item).length > 0 ||

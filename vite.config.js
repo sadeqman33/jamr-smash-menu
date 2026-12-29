@@ -19,7 +19,6 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/three')) return 'vendor-three';
           if (id.includes('node_modules/leaflet')) return 'vendor-leaflet';
           if (id.includes('node_modules/qrcode')) return 'vendor-qrcode';
           if (id.includes('node_modules/@phosphor-icons')) return 'vendor-icons';

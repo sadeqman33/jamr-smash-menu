@@ -1,8 +1,79 @@
 /**
- * Client-side pure helper for the Interactive 360° 3D Burger Builder.
- * Mirrors `evaluateCustomBurger` in server/core.mjs down to the exact 1 IQD
- * and builds chef-anatomical 3D layer stacks regardless of click order.
+ * Client-side pure helper for the Photorealistic Stacked Burger Builder.
+ * Mirrors `evaluateCustomBurger` in server/core.mjs down to the exact 1 IQD,
+ * maps every ingredient to real commercial food-photography cutout assets,
+ * and builds chef-anatomical layer stacks regardless of click order.
  */
+
+export const BUILDER_COMBO_ASSETS = {
+  fries: '/images/cutouts/jamr-fries.webp',
+  drink: '/images/cutouts/jamr-cola-ice.webp',
+};
+
+/**
+ * Calibrated visual geometry for every photorealistic layer cutout in /images/builder/*.webp
+ * - widthPct: horizontal width relative to the burger stack stage
+ * - overlapBottomPx: how deeply this layer hugs downward onto the layer directly beneath it (at base scale)
+ * - flipY: used for keto-lettuce top/bottom wrap framing
+ */
+export const LAYER_ASSET_MAP = {
+  'bun-top:brioche': { src: '/images/builder/bun-brioche-top.webp', widthPct: 92, overlapBottomPx: 14 },
+  'bun-bottom:brioche': { src: '/images/builder/bun-brioche-bottom.webp', widthPct: 90, overlapBottomPx: 0 },
+  'bun-top:potato': { src: '/images/builder/bun-potato-top.webp', widthPct: 92, overlapBottomPx: 14 },
+  'bun-bottom:potato': { src: '/images/builder/bun-potato-bottom.webp', widthPct: 90, overlapBottomPx: 0 },
+  'bun-top:charcoal': { src: '/images/builder/bun-charcoal-top.webp', widthPct: 92, overlapBottomPx: 14 },
+  'bun-bottom:charcoal': { src: '/images/builder/bun-charcoal-bottom.webp', widthPct: 90, overlapBottomPx: 0 },
+  'bun-top:keto-lettuce': { src: '/images/builder/top-lettuce.webp', widthPct: 98, overlapBottomPx: 16, flipY: true },
+  'bun-bottom:keto-lettuce': { src: '/images/builder/top-lettuce.webp', widthPct: 98, overlapBottomPx: 0 },
+
+  'protein:smash-beef': { src: '/images/builder/patty-smash-beef.webp', widthPct: 96, overlapBottomPx: 18 },
+  'protein:crispy-chicken': { src: '/images/builder/patty-crispy-chicken.webp', widthPct: 96, overlapBottomPx: 18 },
+  'protein:grilled-chicken': { src: '/images/builder/patty-grilled-chicken.webp', widthPct: 92, overlapBottomPx: 16 },
+
+  'cheese:cheddar': { src: '/images/builder/cheese-cheddar.webp', widthPct: 95, overlapBottomPx: 26 },
+  'cheese:swiss': { src: '/images/builder/cheese-swiss.webp', widthPct: 93, overlapBottomPx: 24 },
+  'cheese:cheese-sauce': { src: '/images/builder/cheese-sauce.webp', widthPct: 91, overlapBottomPx: 22 },
+
+  'topping:lettuce': { src: '/images/builder/top-lettuce.webp', widthPct: 98, overlapBottomPx: 18 },
+  'topping:tomato': { src: '/images/builder/top-tomato.webp', widthPct: 86, overlapBottomPx: 16 },
+  'topping:pickles': { src: '/images/builder/top-pickles.webp', widthPct: 84, overlapBottomPx: 15 },
+  'topping:jalapeno': { src: '/images/builder/top-jalapeno.webp', widthPct: 82, overlapBottomPx: 15 },
+  'topping:caramelized-onion': { src: '/images/builder/top-caramelized-onion.webp', widthPct: 86, overlapBottomPx: 16 },
+  'topping:onion-rings': { src: '/images/builder/top-onion-rings.webp', widthPct: 88, overlapBottomPx: 18 },
+  'topping:mushroom': { src: '/images/builder/top-mushroom.webp', widthPct: 86, overlapBottomPx: 16 },
+  'topping:beef-bacon': { src: '/images/builder/top-beef-bacon.webp', widthPct: 92, overlapBottomPx: 16 },
+  'topping:coleslaw': { src: '/images/builder/top-coleslaw.webp', widthPct: 88, overlapBottomPx: 16 },
+};
+
+/**
+ * Thumbnail map for every ingredient row in the scrollable controls column.
+ */
+export const THUMB_ASSET_MAP = {
+  brioche: '/images/builder/bun-brioche-top.webp',
+  potato: '/images/builder/bun-potato-top.webp',
+  charcoal: '/images/builder/bun-charcoal-top.webp',
+  'keto-lettuce': '/images/builder/top-lettuce.webp',
+  'smash-beef': '/images/builder/patty-smash-beef.webp',
+  'crispy-chicken': '/images/builder/patty-crispy-chicken.webp',
+  'grilled-chicken': '/images/builder/patty-grilled-chicken.webp',
+  cheddar: '/images/builder/cheese-cheddar.webp',
+  swiss: '/images/builder/cheese-swiss.webp',
+  'cheese-sauce': '/images/builder/cheese-sauce.webp',
+  lettuce: '/images/builder/top-lettuce.webp',
+  tomato: '/images/builder/top-tomato.webp',
+  pickles: '/images/builder/top-pickles.webp',
+  jalapeno: '/images/builder/top-jalapeno.webp',
+  'caramelized-onion': '/images/builder/top-caramelized-onion.webp',
+  'onion-rings': '/images/builder/top-onion-rings.webp',
+  mushroom: '/images/builder/top-mushroom.webp',
+  'beef-bacon': '/images/builder/top-beef-bacon.webp',
+  coleslaw: '/images/builder/top-coleslaw.webp',
+};
+
+export function getLayerAsset(layer) {
+  if (!layer) return null;
+  return LAYER_ASSET_MAP[`${layer.kind}:${layer.variant}`] || null;
+}
 
 export function makeDefaultBuilderSpec(cfg) {
   const firstBun = cfg?.buns?.find((b) => b.available !== false)?.id || 'brioche';
@@ -48,7 +119,7 @@ export function evaluateCustomBurgerClient(spec, cfg) {
       layerCount: 0,
       proteinCount: 0,
       cheeseCount: 0,
-      titleAr: 'برجر مخصّص 3D',
+      titleAr: 'برجر مخصّص',
       summaryParts: [],
       modifiers: [],
       addons: [],
@@ -146,7 +217,7 @@ export function evaluateCustomBurgerClient(spec, cfg) {
     .replace(/[<>]/g, '')
     .trim()
     .slice(0, 28);
-  const titleAr = customName ? `برجر مخصّص 3D («${customName}»)` : 'برجر مخصّص 3D (اصنع برجرك)';
+  const titleAr = customName ? `برجر مخصّص («${customName}»)` : 'برجر مخصّص (اصنع برجرك)';
   const minProteins = Number(cfg.minProteins || 1);
 
   return {
