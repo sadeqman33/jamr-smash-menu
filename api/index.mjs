@@ -192,8 +192,8 @@ async function ensureNeonSchema(sql) {
     if (existing.storeInfo?.logoImage) upgraded.storeInfo.logoImage = existing.storeInfo.logoImage;
     if (existing.storeInfo?.coverImage) upgraded.storeInfo.coverImage = existing.storeInfo.coverImage;
     if (existing.storeInfo?.accentColor) upgraded.storeInfo.accentColor = existing.storeInfo.accentColor;
-    upgraded.settings.theme = 'stage';
-    upgraded.settings.stagePalette = 'red';
+    upgraded.settings.theme = existing.settings?.theme || 'stage';
+    upgraded.settings.stagePalette = existing.settings?.stagePalette || 'red';
     upgraded.nextOrderSeq = Math.max(111, Number(existing.nextOrderSeq || 111));
     upgraded.settings.seedVersion = SHOWROOM_SEED_VERSION;
 

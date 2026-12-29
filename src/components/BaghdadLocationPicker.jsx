@@ -79,6 +79,7 @@ export default function BaghdadLocationPicker({
   const mapInstanceRef = useRef(null);
   const accuracyCircleRef = useRef(null);
   const gpsCancelRef = useRef(null);
+  const userMovedMapRef = useRef(false);
 
   useEffect(() => () => gpsCancelRef.current?.(), []);
 
@@ -108,6 +109,9 @@ export default function BaghdadLocationPicker({
       keepBuffer: 4,
     }).addTo(map);
 
+    map.on('dragstart', () => {
+      userMovedMapRef.current = true;
+    });
     map.on('movestart', () => setIsMapMoving(true));
     map.on('moveend', () => {
       setIsMapMoving(false);
@@ -168,6 +172,7 @@ export default function BaghdadLocationPicker({
 
   function handleLocateGps(alsoCenterMap = false) {
     gpsCancelRef.current?.();
+    if (alsoCenterMap) userMovedMapRef.current = false;
     setGpsError('');
     setLocatingGps(true);
     setGpsStatus('جاري التحديد السريع ⚡...');
@@ -180,7 +185,7 @@ export default function BaghdadLocationPicker({
         setLocatingGps(false);
 
         if (alsoCenterMap) {
-          flyMapTo(coords, fix.accuracy);
+          if (!userMovedMapRef.current) flyMapTo(coords, fix.accuracy);
         } else {
           onChangeGps(coords);
           setDraftCoords(coords);
@@ -402,14 +407,37 @@ export default function BaghdadLocationPicker({
                   : `توصيل إلى ${deliveryArea}`)}
             </span>
           </span>
-          {deliveryEstimate?.distanceKm !== null && (
-            <span className="tabular opacity-90">
-              {deliveryEstimate.distanceKm} كم ·{' '}
-              {deliveryEstimate.deliveryFee === 0
-                ? 'مجاني'
-                : formatIQD(deliveryEstimate.deliveryFee)}
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {deliveryEstimate?.distanceKm !== null && (
+              <span className="tabular opacity-90">
+                {deliveryEstimate.distanceKm} كم ·{' '}
+                {deliveryEstimate.deliveryFee === 0
+                  ? 'مجاني'
+                  : formatIQD(deliveryEstimate.deliveryFee)}
+              </span>
+            )}
+            {gpsLocation && (
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeGps(null);
+                  setGpsStatus('');
+                  setGpsAccuracy(null);
+                  setStreetHint('');
+                }}
+                aria-label="إلغاء دبوس GPS"
+                className={cn(
+                  'inline-flex h-5 items-center gap-0.5 rounded-full px-1.5 text-[10px] font-bold',
+                  isTwoGuys
+                    ? 'bg-black/25 text-[var(--stage-text,#F6EFE4)]/85 hover:bg-black/40'
+                    : 'bg-black/8 text-current hover:bg-black/15'
+                )}
+              >
+                <X size={10} weight="bold" />
+                <span>إلغاء GPS</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -461,9 +489,11 @@ export default function BaghdadLocationPicker({
             onClick={() => {
               onChangeArea(area.nameAr);
               setAreaSearch('');
-              if (!gpsLocation) {
-                setDraftCoords({ lat: area.lat, lng: area.lng });
-              }
+              onChangeGps(null);
+              setGpsStatus('');
+              setGpsAccuracy(null);
+              setStreetHint('');
+              setDraftCoords({ lat: area.lat, lng: area.lng });
             }}
             className={chipCls(deliveryArea === area.nameAr)}
           >

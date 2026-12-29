@@ -178,6 +178,49 @@ export default function App() {
 
   const activeSlug = loc.slug;
 
+  // Preserve customer's own submitted details (phone, GPS, landmark, notes, branch contacts) across polling & reload
+  const saveOwnOrderSnapshot = useCallback((slug, order) => {
+    if (!slug || !order?.code) return;
+    try {
+      const snapshot = {
+        code: order.code,
+        customerPhone: order.customerPhone || '',
+        gpsLocation: order.gpsLocation || null,
+        deliveryLandmark: order.deliveryLandmark || '',
+        carDetails: order.carDetails || '',
+        notes: order.notes || '',
+        branchWhatsappIntl: order.branchWhatsappIntl || '',
+        branchPhone: order.branchPhone || '',
+      };
+      localStorage.setItem(`maazab_own_order_${slug}_${order.code}`, JSON.stringify(snapshot));
+    } catch {
+      // ignore storage restrictions
+    }
+  }, []);
+
+  const mergeOwnOrderSnapshot = useCallback((slug, incoming, prev = null) => {
+    if (!incoming) return null;
+    let stored = null;
+    try {
+      const raw = localStorage.getItem(`maazab_own_order_${slug}_${incoming.code}`);
+      if (raw) stored = JSON.parse(raw);
+    } catch {
+      stored = null;
+    }
+    const base = prev?.code === incoming.code ? prev : {};
+    const own = stored || {};
+    return {
+      ...incoming,
+      customerPhone: incoming.customerPhone || base.customerPhone || own.customerPhone || '',
+      gpsLocation: incoming.gpsLocation || base.gpsLocation || own.gpsLocation || null,
+      deliveryLandmark: incoming.deliveryLandmark || base.deliveryLandmark || own.deliveryLandmark || '',
+      carDetails: incoming.carDetails || base.carDetails || own.carDetails || '',
+      notes: incoming.notes || base.notes || own.notes || '',
+      branchWhatsappIntl: incoming.branchWhatsappIntl || base.branchWhatsappIntl || own.branchWhatsappIntl || '',
+      branchPhone: incoming.branchPhone || base.branchPhone || own.branchPhone || '',
+    };
+  }, []);
+
   // Load Tenant Bootstrap (Public)
   const syncBootstrap = useCallback(async (slug) => {
     if (!slug) return null;
@@ -271,7 +314,7 @@ export default function App() {
           (activeSlug === 'jamr' ? localStorage.getItem('jamr_last_order') : null);
         if (savedCode) {
           apiRequest(`/api/s/${activeSlug}/orders/${encodeURIComponent(savedCode)}`)
-            .then((r) => setTrackedOrder(r.order))
+            .then((r) => setTrackedOrder((prev) => mergeOwnOrderSnapshot(activeSlug, r.order, prev)))
             .catch(() => {});
         }
       }
@@ -311,7 +354,11 @@ export default function App() {
           setOrders((prev) => prev.map((o) => (o.code === data.order.code ? data.order : o)));
           if (data.stats) setStats(data.stats);
         }
-        setTrackedOrder((curr) => (curr && curr.code === data.order.code ? data.order : curr));
+        setTrackedOrder((curr) =>
+          curr && curr.code === data.order.code
+            ? mergeOwnOrderSnapshot(activeSlug, data.order, curr)
+            : curr
+        );
       });
 
       es.addEventListener('menu:updated', (e) => {
@@ -354,7 +401,7 @@ export default function App() {
     const t = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       apiRequest(`/api/s/${activeSlug}/orders/${encodeURIComponent(trackedOrder.code)}`)
-        .then((r) => setTrackedOrder(r.order))
+        .then((r) => setTrackedOrder((prev) => mergeOwnOrderSnapshot(activeSlug, r.order, prev)))
         .catch(() => {});
     }, 4000);
     return () => clearInterval(t);
@@ -398,12 +445,13 @@ export default function App() {
 
   async function handleLookupOrder(code) {
     const res = await apiRequest(`/api/s/${activeSlug}/orders/${encodeURIComponent(code)}`);
-    setTrackedOrder(res.order);
+    setTrackedOrder((prev) => mergeOwnOrderSnapshot(activeSlug, res.order, prev));
     localStorage.setItem(`maazab_last_order_${activeSlug}`, res.order.code);
   }
 
   function handleOrderCreated(order) {
-    setTrackedOrder(order);
+    saveOwnOrderSnapshot(activeSlug, order);
+    setTrackedOrder((prev) => mergeOwnOrderSnapshot(activeSlug, order, prev));
     localStorage.setItem(`maazab_last_order_${activeSlug}`, order.code);
   }
 

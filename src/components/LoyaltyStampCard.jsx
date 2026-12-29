@@ -119,7 +119,7 @@ export function LoyaltyStampCard({
                   ? 'border-dashed border-[#F5A623]/70 bg-[#F5A623]/15 text-[#F5A623]'
                   : 'border-dashed border-[#D97706] bg-[#FEF7EC] text-[#B45309]'
                 : isCompletedStamp
-                ? 'border-[var(--brand-accent)] bg-[var(--brand-accent)] text-white shadow-xs'
+                ? 'border-[var(--brand-accent)] bg-[var(--brand-accent)] text-[var(--stage-badge-fg,#FFFFFF)] shadow-xs'
                 : isCurrentSlot
                 ? isForest || isDark
                   ? 'border-[#F6EFE4]/70 bg-white/10 text-white'
@@ -154,12 +154,13 @@ export function LoyaltyStampCard({
               {stampsEarned}
             </span>{' '}
             من{' '}
-            <span className="ltr-num font-mono font-black">{nth}</span>{' '}
+            <span className="ltr-num font-mono font-black">{stampsTarget}</span>{' '}
+            أختام{' '}
             {loyaltyStatus?.hasPendingRewardClaim
               ? '— لديك طلب هدية قيد التنفيذ حالياً'
               : ordersUntilReward === 1
-              ? '🔥 — أكمل هذا الطلب وهديتك جاهزة بالطلب القادم!'
-              : `🔥 — باقي ${ordersUntilReward} طلبات لهديتك (${rewardText})`}
+              ? '🔥 — أكمل هذا الطلب وتتفعل هديتك بالطلب القادم!'
+              : `🔥 — باقي ${ordersUntilReward} أختام لهديتك (${rewardText})`}
           </div>
         ) : (
           <div className={cn('text-[11.5px] font-semibold', mutedCls)}>

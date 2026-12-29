@@ -23,12 +23,13 @@ import {
   apiRequest,
   formatClock,
   haversineKmClient,
+  isValidIraqiMobileClient,
+  normalizeIraqiPhoneClient,
   ORDER_STATUS_META,
   playPagerAlert,
   toWhatsappLink,
   unlockAudioContext,
 } from '../lib/api';
-import { locateFastGps } from '../lib/gps';
 
 const PAGER_STEPS = [
   { key: 'new', label: 'تم الاستلام' },
@@ -195,27 +196,34 @@ export function QrPagerView({ tenantSlug = 'jamr', pagerCode = '', bootData, onO
   // Load saved loyalty if customer already has a saved phone
   useEffect(() => {
     if (!features.loyalty) return;
-    const clean = String(phoneInput || '').replace(/\D/g, '');
-    if (clean.length < 10 || (!phoneLinked && !order?.hasPhone)) return;
-    apiRequest(`/api/s/${tenantSlug}/loyalty?phone=${encodeURIComponent(phoneInput)}`)
+    if (!isValidIraqiMobileClient(phoneInput) || (!phoneLinked && !order?.hasPhone)) return;
+    const normalizedPhone = normalizeIraqiPhoneClient(phoneInput);
+    apiRequest(`/api/s/${tenantSlug}/loyalty?phone=${encodeURIComponent(normalizedPhone)}`)
       .then((res) => {
         if (res?.enabled && res.validPhone) setLoyaltyStatus(res);
       })
       .catch(() => {});
   }, [features.loyalty, phoneInput, phoneLinked, order?.hasPhone, order?.status, tenantSlug]);
 
-  // Live Car Arrival Radar (Fast initial lock <250ms + continuous watchPosition <= 300m)
+  // Live Car Arrival Radar (Stable primitive deps — 2.5s order polling NEVER kills watchPosition!)
+  const radarOrderCode = order?.code || '';
+  const radarApproaching = Boolean(order?.customerApproaching);
+  const radarBranchLat = order?.branchCoordinates?.lat ?? storeInfo.coordinates?.lat ?? 33.3152;
+  const radarBranchLng = order?.branchCoordinates?.lng ?? storeInfo.coordinates?.lng ?? 44.3468;
+
   useEffect(() => {
-    if (!radarActive || !order || order.customerApproaching) return;
+    if (!radarActive || !radarOrderCode || radarApproaching) return;
     if (!('geolocation' in navigator)) {
       setRadarError('متصفحك لا يدعم GPS — استخدم زر "وصلت أمام الفرع الآن"');
       setRadarActive(false);
       return;
     }
-    const branchCoords = order.branchCoordinates || storeInfo.coordinates || { lat: 33.3152, lng: 44.3468 };
+    const branchCoords = { lat: radarBranchLat, lng: radarBranchLng };
     let triggered = false;
+    let cancelled = false;
 
     const handleCoords = async (lat, lng) => {
+      if (cancelled) return;
       setRadarError('');
       const km = haversineKmClient({ lat, lng }, branchCoords);
       if (km === null) return;
@@ -225,7 +233,7 @@ export function QrPagerView({ tenantSlug = 'jamr', pagerCode = '', bootData, onO
         triggered = true;
         setRadarActive(false);
         try {
-          const res = await apiRequest(`/api/s/${tenantSlug}/orders/${order.code}/approaching`, {
+          const res = await apiRequest(`/api/s/${tenantSlug}/orders/${radarOrderCode}/approaching`, {
             method: 'POST',
             body: JSON.stringify({ lat, lng, distanceMeters: meters }),
           });
@@ -237,30 +245,32 @@ export function QrPagerView({ tenantSlug = 'jamr', pagerCode = '', bootData, onO
       }
     };
 
-    // Instant Stage-1 fix so distance in meters displays immediately (<250ms)
-    const cancelFast = locateFastGps({
-      refineDurationMs: 2500,
-      onFix: (fix) => handleCoords(fix.lat, fix.lng),
-      onError: () => {},
-    });
+    // Quick fresh lock without 90s stationary cache blocking moving updates
+    navigator.geolocation.getCurrentPosition(
+      (pos) => handleCoords(pos.coords.latitude, pos.coords.longitude),
+      () => {},
+      { enableHighAccuracy: false, maximumAge: 3000, timeout: 4000 }
+    );
 
     const id = navigator.geolocation.watchPosition(
       (pos) => handleCoords(pos.coords.latitude, pos.coords.longitude),
       () => {
-        setRadarError('تعذّر قراءة موقعك — فعّل الموقع أو اضغط "وصلت أمام الفرع الآن"');
-        setRadarActive(false);
+        if (!cancelled) {
+          setRadarError('تعذّر قراءة موقعك — فعّل الموقع أو اضغط "وصلت أمام الفرع الآن"');
+          setRadarActive(false);
+        }
       },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 12000 }
+      { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
     );
     watchIdRef.current = id;
     return () => {
-      cancelFast();
+      cancelled = true;
       if (watchIdRef.current !== null) {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
       }
     };
-  }, [radarActive, order, storeInfo.coordinates, tenantSlug]);
+  }, [radarActive, radarOrderCode, radarApproaching, radarBranchLat, radarBranchLng, tenantSlug]);
 
   async function handleLinkPhone(e) {
     e.preventDefault();
@@ -341,6 +351,13 @@ export function QrPagerView({ tenantSlug = 'jamr', pagerCode = '', bootData, onO
   const isReady = order.status === 'ready';
   const isCompleted = order.status === 'completed';
   const isCancelled = order.status === 'cancelled';
+  const isDeliveryOrder = order.fulfillmentType === 'delivery';
+  const isIndoorWalkInPager = Boolean(order.isPager && order.pickupStyle !== 'curbside');
+  const autoWhatsappActive = Boolean(
+    features.whatsappAutomation &&
+      settings.whatsappGatewayMode &&
+      settings.whatsappGatewayMode !== 'manual'
+  );
   const activeStepIdx = ORDER_STATUS_META[order.status]?.stepIndex ?? 1;
 
   return (
@@ -437,7 +454,9 @@ export function QrPagerView({ tenantSlug = 'jamr', pagerCode = '', bootData, onO
               </span>
             </div>
 
-            <div className="mt-4 text-xs font-semibold text-white/65">رقم تذكرة الاستلام</div>
+            <div className="mt-4 text-xs font-semibold text-white/65">
+              {isDeliveryOrder ? 'رقم طلب التوصيل' : 'رقم تذكرة الاستلام'}
+            </div>
             <div className="ltr-num mt-1 font-mono text-[52px] font-black leading-none tracking-tight text-white">
               #{order.code}
             </div>
@@ -488,7 +507,9 @@ export function QrPagerView({ tenantSlug = 'jamr', pagerCode = '', bootData, onO
             {isReady && (
               <div className="mt-5 space-y-2.5 rounded-2xl bg-black/25 p-3.5">
                 <div className="text-base font-black text-white">
-                  ✅ تفضّل باستلام طلبك من الكاونتر الآن!
+                  {isDeliveryOrder
+                    ? '🛵 طلبك خرج للتوصيل وهو بالطريق إليك الآن!'
+                    : '✅ تفضّل باستلام طلبك من الكاونتر الآن!'}
                 </div>
                 {order.ringCount > 1 && (
                   <div className="text-xs font-bold text-[#BBF7D0]">
@@ -519,10 +540,14 @@ export function QrPagerView({ tenantSlug = 'jamr', pagerCode = '', bootData, onO
                   <Gift size={18} weight="fill" className="mt-0.5 shrink-0 text-[#F5A623]" />
                   <div>
                     <div className="text-xs font-extrabold text-white">
-                      أدخل رقم موبايلك لتنبيهك واتساب عند الجاهزية + كسب ختم ولاء 🎁
+                      {autoWhatsappActive
+                        ? 'أدخل رقم موبايلك لتنبيهك واتساب عند الجاهزية + كسب ختم ولاء 🎁'
+                        : 'أدخل رقم موبايلك لكسب ختم ولاء 🎁 وتسهيل التواصل معك'}
                     </div>
                     <div className="mt-0.5 text-[11px] text-white/60">
-                      تقدر تقفل تليفونك وترتاح — وختم الولاء ينحسب لك تلقائياً بعد الاستلام
+                      {autoWhatsappActive
+                        ? 'تقدر تقفل تليفونك وترتاح — وختم الولاء ينحسب لك تلقائياً بعد الاستلام'
+                        : 'أبقِ هذه الشاشة مفتوحة ليرن الجرس تلقائياً فور الجاهزية 🔔 — وختم الولاء ينحسب لك بعد الاستلام'}
                     </div>
                   </div>
                 </div>
@@ -565,8 +590,12 @@ export function QrPagerView({ tenantSlug = 'jamr', pagerCode = '', bootData, onO
           </section>
         )}
 
-        {/* Curbside / Car Arrival Radar (<= 300m) */}
-        {order.fulfillmentType === 'pickup' && !isCompleted && !isCancelled && features.proximityMarketing && (
+        {/* Curbside / Car Arrival Radar (<= 300m) — Shown ONLY for online pickup / curbside orders, hidden for indoor walk-in counter pagers */}
+        {order.fulfillmentType === 'pickup' &&
+          !isIndoorWalkInPager &&
+          !isCompleted &&
+          !isCancelled &&
+          features.proximityMarketing && (
           <section className="rounded-[24px] border border-white/12 bg-[#22201E] p-4">
             <div className="flex items-start gap-2.5">
               <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#F5A623]/15 text-[#F5A623]">

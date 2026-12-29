@@ -279,6 +279,7 @@ export function AdminDashboard({
   const [pagerModalOrder, setPagerModalOrder] = useState(null);
   const [pagerQrDataUrl, setPagerQrDataUrl] = useState('');
   const [ringingOrderCode, setRingingOrderCode] = useState('');
+  const [pagerBranchId, setPagerBranchId] = useState(() => branches[0]?.id || 'mansour');
 
   // Nearby Neighbors Radar & WhatsApp Automation State
   const [nearbyMaxKm, setNearbyMaxKm] = useState(2);
@@ -618,9 +619,14 @@ export function AdminDashboard({
     }
     setCreatingPager(true);
     try {
+      const activeBranchesList = branches.filter((b) => b.active !== false);
+      const chosenBranchId =
+        activeBranchesList.find((b) => b.id === pagerBranchId)?.id ||
+        activeBranchesList[0]?.id ||
+        'main';
       const res = await apiRequest(`/api/s/${tenantSlug}/pagers`, {
         method: 'POST',
-        body: JSON.stringify({ branchId: branches[0]?.id || 'main' }),
+        body: JSON.stringify({ branchId: chosenBranchId }),
       });
       await onSyncNow?.();
       setPagerModalOrder(res.order);
@@ -1332,17 +1338,35 @@ export function AdminDashboard({
                   </div>
                 </div>
               </div>
-              <Button
-                type="button"
-                variant="brand"
-                size="sm"
-                disabled={creatingPager}
-                onClick={handleCreateQuickPager}
-                className="w-full sm:w-auto"
-              >
-                <Plus size={15} weight="bold" />
-                <span>{creatingPager ? 'جاري الإصدار...' : '+ بيجر استلام سريع (QR)'}</span>
-              </Button>
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                {branches.filter((b) => b.active !== false).length > 1 && (
+                  <select
+                    aria-label="فرع البيجر"
+                    value={pagerBranchId}
+                    onChange={(e) => setPagerBranchId(e.target.value)}
+                    className="h-9 flex-1 rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] px-2.5 text-xs font-bold text-[#141413] outline-none sm:flex-none"
+                  >
+                    {branches
+                      .filter((b) => b.active !== false)
+                      .map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.nameAr}
+                        </option>
+                      ))}
+                  </select>
+                )}
+                <Button
+                  type="button"
+                  variant="brand"
+                  size="sm"
+                  disabled={creatingPager}
+                  onClick={handleCreateQuickPager}
+                  className="flex-1 sm:flex-none"
+                >
+                  <Plus size={15} weight="bold" />
+                  <span>{creatingPager ? 'جاري الإصدار...' : '+ بيجر استلام سريع (QR)'}</span>
+                </Button>
+              </div>
             </div>
 
             <div className="no-scrollbar mb-3 flex items-center gap-2 overflow-x-auto pb-1">

@@ -61,9 +61,18 @@ export function locateFastGps({
   let refineTimer = null;
   let gotAnyFix = false;
   let bestAccuracy = Infinity;
+  let lastEmittedLat = null;
+  let lastEmittedLng = null;
   let coarseFinished = false;
   let highFinished = false;
   let lastErrCode = 0;
+
+  const movedMeters = (lat1, lng1, lat2, lng2) => {
+    if (lat1 === null || lng1 === null) return Infinity;
+    const dLat = (lat2 - lat1) * 111320;
+    const dLng = (lng2 - lng1) * 111320 * Math.cos((lat1 * Math.PI) / 180);
+    return Math.hypot(dLat, dLng);
+  };
 
   const stopWatch = () => {
     if (watchId !== null) {
@@ -95,10 +104,13 @@ export function locateFastGps({
     const lng = Number(pos.coords.longitude.toFixed(6));
     const accuracy = Math.max(1, Math.round(Number(pos.coords.accuracy) || 50));
 
-    // Emit immediately if first fix OR materially sharper than previous fix
-    if (!gotAnyFix || accuracy < bestAccuracy - 4) {
+    // Emit immediately if first fix, materially sharper, OR user moved > 20m
+    const movedM = movedMeters(lastEmittedLat, lastEmittedLng, lat, lng);
+    if (!gotAnyFix || accuracy < bestAccuracy - 4 || movedM > 20) {
       gotAnyFix = true;
       bestAccuracy = Math.min(bestAccuracy, accuracy);
+      lastEmittedLat = lat;
+      lastEmittedLng = lng;
       const fix = {
         lat,
         lng,
@@ -121,6 +133,8 @@ export function locateFastGps({
   if (warm) {
     gotAnyFix = true;
     bestAccuracy = warm.accuracy || 45;
+    lastEmittedLat = warm.lat;
+    lastEmittedLng = warm.lng;
     onFix?.({ ...warm, fromCache: true });
   }
 

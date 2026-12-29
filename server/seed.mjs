@@ -1,4 +1,4 @@
-export const SHOWROOM_SEED_VERSION = 5;
+export const SHOWROOM_SEED_VERSION = 6;
 
 export const PLAN_FEATURES = {
   dhiyafa: {
@@ -179,6 +179,7 @@ export const DEFAULT_MODIFIER_GROUPS = [
     required: true,
     defaultOptionId: 'single',
     categories: ['burgers'],
+    excludeItemIds: ['jamr-monster'],
     options: [
       { id: 'single', nameAr: 'حجم عادي (دبل سماش)', price: 0 },
       { id: 'double-extra', nameAr: 'خله تربل (شريحة سماش إضافية)', price: 2500 },
@@ -191,6 +192,7 @@ export const DEFAULT_MODIFIER_GROUPS = [
     required: true,
     defaultOptionId: 'single-chicken',
     categories: ['chicken'],
+    excludeItemIds: ['chicken-twister', 'crispy-tenders'],
     options: [
       { id: 'single-chicken', nameAr: 'فيليه مقرمش عادي', price: 0 },
       { id: 'double-chicken', nameAr: 'دبل فيليه دجاج مقرمش', price: 2500 },
@@ -203,9 +205,24 @@ export const DEFAULT_MODIFIER_GROUPS = [
     required: true,
     defaultOptionId: 'sandwich',
     categories: ['burgers', 'chicken'],
+    excludeItemIds: ['crispy-tenders'],
     options: [
-      { id: 'sandwich', nameAr: 'ساندويتش فقط', price: 0 },
+      { id: 'sandwich', nameAr: 'بدون وجبة (منفرد)', price: 0 },
       { id: 'combo-meal', nameAr: 'وجبة كاملة (فنكر + مشروب بارد)', price: 2500 },
+    ],
+  },
+  {
+    id: 'box-choice',
+    nameAr: 'تشكيلة البركر داخل البوكس',
+    type: 'radio',
+    required: true,
+    defaultOptionId: 'beef-all',
+    categories: ['boxes'],
+    includeItemIds: ['jamr-duo-box', 'jamr-family-box'],
+    options: [
+      { id: 'beef-all', nameAr: 'لحم سماش بالكامل', price: 0 },
+      { id: 'mix-half', nameAr: 'مكس لحم سماش ودجاج مقرمش', price: 0 },
+      { id: 'chicken-all', nameAr: 'دجاج مقرمش بالكامل', price: 0 },
     ],
   },
 ];
@@ -323,11 +340,11 @@ export const INITIAL_STORE = {
   ],
   modifierGroups: DEFAULT_MODIFIER_GROUPS,
   addons: [
-    { id: 'addon-cheese', nameAr: 'شريحة شيدر إضافية', price: 750, categories: ['burgers', 'chicken', 'boxes', 'sides'] },
+    { id: 'addon-cheese', nameAr: 'شريحة شيدر إضافية', price: 750, categories: ['burgers', 'chicken', 'boxes', 'sides'], excludeItemIds: ['mozzarella-sticks', 'crispy-onion-rings'] },
     { id: 'addon-jamr-sauce', nameAr: 'صوص جَمْر المدخن', price: 750, categories: ['burgers', 'chicken', 'boxes', 'sides'] },
     { id: 'addon-truffle-sauce', nameAr: 'مايو ترفل', price: 1000, categories: ['burgers', 'chicken', 'boxes', 'sides'] },
-    { id: 'addon-jalapeno', nameAr: 'هالبينو مخلل', price: 500, categories: ['burgers', 'chicken', 'boxes', 'sides'] },
-    { id: 'addon-crispy-onion', nameAr: 'بصل مقرمش إضافي', price: 500, categories: ['burgers', 'chicken', 'sides'] },
+    { id: 'addon-jalapeno', nameAr: 'هالبينو مخلل', price: 500, categories: ['burgers', 'chicken', 'boxes', 'sides'], excludeItemIds: ['mozzarella-sticks', 'crispy-onion-rings'] },
+    { id: 'addon-crispy-onion', nameAr: 'بصل مقرمش إضافي', price: 500, categories: ['burgers', 'chicken', 'sides'], excludeItemIds: ['mozzarella-sticks', 'crispy-onion-rings'] },
   ],
   menu: [
     // ==================== 1. BOXES & COMBOS (3) ====================
@@ -1015,9 +1032,9 @@ export const INITIAL_STORE = {
       subtotal: 19000,
       discountAmount: 0,
       promoCode: null,
-      loyaltyFreeDelivery: true,
-      deliveryFee: 0,
-      total: 19000,
+      loyaltyFreeDelivery: false,
+      deliveryFee: 2000,
+      total: 21000,
       attribution: null,
       createdAt: minsAgo(23),
       updatedAt: minsAgo(8),

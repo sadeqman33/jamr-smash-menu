@@ -32,8 +32,26 @@ export function formatDateShort(isoString) {
   }
 }
 
+export function toAsciiDigits(str) {
+  return String(str || '')
+    .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
+}
+
+export function normalizeIraqiPhoneClient(raw) {
+  let d = toAsciiDigits(raw).replace(/\D/g, '');
+  if (d.startsWith('00964')) d = `0${d.slice(5)}`;
+  else if (d.startsWith('964')) d = `0${d.slice(3)}`;
+  else if (d.length === 10 && d.startsWith('7')) d = `0${d}`;
+  return d;
+}
+
+export function isValidIraqiMobileClient(raw) {
+  return /^07[3-9]\d{8}$/.test(normalizeIraqiPhoneClient(raw));
+}
+
 export function toWhatsappLink(phone, text = '') {
-  const cleaned = String(phone || '').replace(/\D/g, '');
+  const cleaned = toAsciiDigits(phone).replace(/\D/g, '');
   const intl = cleaned.startsWith('0') ? `964${cleaned.slice(1)}` : cleaned;
   return `https://wa.me/${intl}${text ? `?text=${encodeURIComponent(text)}` : ''}`;
 }
@@ -88,7 +106,7 @@ export async function apiRequest(path, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.error || 'حدث خطأ، حاول مجدداً');
+    const err = new Error(data.error || data.messageAr || 'حدث خطأ، حاول مجدداً');
     err.status = res.status;
     err.data = data;
     throw err;
@@ -110,6 +128,7 @@ export function haversineKmClient(a, b) {
 
 export function estimateDeliveryClient({
   fulfillmentType,
+  subtotal,
   subtotalAfterDiscount,
   settings,
   storeInfo,
@@ -128,7 +147,8 @@ export function estimateDeliveryClient({
     whatsappIntl: storeInfo?.whatsappIntl || '',
   };
 
-  if (fulfillmentType !== 'delivery' || subtotalAfterDiscount <= 0) {
+  const qualifyingSubtotal = Number(subtotal ?? subtotalAfterDiscount) || 0;
+  if (fulfillmentType !== 'delivery' || qualifyingSubtotal <= 0) {
     return { deliveryFee: 0, distanceKm: null, branch: fallbackBranch };
   }
 
@@ -140,7 +160,7 @@ export function estimateDeliveryClient({
   if (!coords && deliveryArea && Array.isArray(baghdadAreas)) {
     const t = String(deliveryArea).trim();
     const matched = baghdadAreas.find(
-      (n) => n.nameAr === t || t.includes(n.nameAr) || n.nameAr.includes(t)
+      (n) => n.nameAr === t || (t.length >= 4 && (t.includes(n.nameAr) || n.nameAr.includes(t)))
     );
     if (matched) coords = { lat: matched.lat, lng: matched.lng };
   }
@@ -160,7 +180,7 @@ export function estimateDeliveryClient({
   }
 
   if (freeDeliveryOverride) return { deliveryFee: 0, distanceKm, branch };
-  if (settings?.freeDeliveryThreshold > 0 && subtotalAfterDiscount >= settings.freeDeliveryThreshold) {
+  if (settings?.freeDeliveryThreshold > 0 && qualifyingSubtotal >= settings.freeDeliveryThreshold) {
     return { deliveryFee: 0, distanceKm, branch };
   }
 

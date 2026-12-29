@@ -9,9 +9,11 @@ import {
 } from './seed.mjs';
 import {
   hashSecret,
+  isTenantAdminAuthenticated,
   isTenantExpired,
   normalizePlatformConfig,
   normalizeTenantData,
+  sanitizePublicOrder,
 } from './core.mjs';
 import { handleApiRequest } from './apiRouter.mjs';
 
@@ -84,8 +86,8 @@ function ensureStore() {
         if (existing.storeInfo?.logoImage) upgraded.storeInfo.logoImage = existing.storeInfo.logoImage;
         if (existing.storeInfo?.coverImage) upgraded.storeInfo.coverImage = existing.storeInfo.coverImage;
         if (existing.storeInfo?.accentColor) upgraded.storeInfo.accentColor = existing.storeInfo.accentColor;
-        upgraded.settings.theme = 'stage';
-        upgraded.settings.stagePalette = 'red';
+        upgraded.settings.theme = existing.settings?.theme || 'stage';
+        upgraded.settings.stagePalette = existing.settings?.stagePalette || 'red';
         upgraded.nextOrderSeq = Math.max(111, Number(existing.nextOrderSeq || 111));
         upgraded.settings.seedVersion = SHOWROOM_SEED_VERSION;
         parsed.tenants.jamr.data = upgraded;
@@ -117,14 +119,25 @@ function saveStore() {
   fs.renameSync(tmpFile, DATA_FILE);
 }
 
-const sseClients = new Map(); // res -> slug
+const sseClients = new Map(); // res -> { slug, isAdmin }
 
 function broadcast(slug, event, payload) {
-  const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
-  for (const [res, clientSlug] of sseClients.entries()) {
-    if (clientSlug !== slug) continue;
+  const adminData = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+  let publicData = null;
+  if (event === 'order:updated' && payload?.order) {
+    const tData = db.tenants?.[slug]?.data;
+    const safeOrder = sanitizePublicOrder(payload.order, tData?.branches || [], tData?.storeInfo || null);
+    publicData = `event: ${event}\ndata: ${JSON.stringify({ order: safeOrder })}\n\n`;
+  } else if (event !== 'order:created') {
+    publicData = adminData;
+  }
+
+  for (const [res, client] of sseClients.entries()) {
+    if (client.slug !== slug) continue;
+    const out = client.isAdmin ? adminData : publicData;
+    if (!out) continue;
     try {
-      res.write(data);
+      res.write(out);
     } catch {
       sseClients.delete(res);
     }
@@ -273,8 +286,9 @@ const server = http.createServer(async (req, res) => {
       'Access-Control-Allow-Origin': req.headers.origin || '*',
       'Access-Control-Allow-Credentials': 'true',
     });
+    const isAdmin = isTenantAdminAuthenticated(req, slug);
     res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, slug })}\n\n`);
-    sseClients.set(res, slug);
+    sseClients.set(res, { slug, isAdmin });
     req.on('close', () => sseClients.delete(res));
     return;
   }

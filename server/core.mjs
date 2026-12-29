@@ -55,6 +55,11 @@ export const BAGHDAD_NEIGHBORHOODS = [
   { nameAr: 'بغداد الجديدة', side: 'الرصافة', lat: 33.3075, lng: 44.4774 },
   { nameAr: 'البلديات', side: 'الرصافة', lat: 33.3375, lng: 44.4796 },
   { nameAr: 'الزعفرانية', side: 'الرصافة', lat: 33.2498, lng: 44.4771 },
+  { nameAr: 'الحرية', side: 'الكرخ', lat: 33.3476, lng: 44.3249 },
+  { nameAr: 'الشعلة', side: 'الكرخ', lat: 33.3682, lng: 44.2874 },
+  { nameAr: 'حي العامل', side: 'الكرخ', lat: 33.2856, lng: 44.3238 },
+  { nameAr: 'المشتل', side: 'الرصافة', lat: 33.3147, lng: 44.4961 },
+  { nameAr: 'حي أور', side: 'الرصافة', lat: 33.3858, lng: 44.4426 },
 ];
 
 export function hashSecret(plain) {
@@ -156,12 +161,22 @@ export function isSafeImageRef(val, maxLen) {
   );
 }
 
+export function toAsciiDigits(str) {
+  return String(str || '')
+    .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
+}
+
 export function normalizeIraqiPhone(raw) {
-  let d = String(raw || '').replace(/\D/g, '');
+  let d = toAsciiDigits(raw).replace(/\D/g, '');
   if (d.startsWith('00964')) d = `0${d.slice(5)}`;
   else if (d.startsWith('964')) d = `0${d.slice(3)}`;
   else if (d.length === 10 && d.startsWith('7')) d = `0${d}`;
   return d;
+}
+
+export function isValidIraqiMobile(raw) {
+  return /^07[3-9]\d{8}$/.test(normalizeIraqiPhone(raw));
 }
 
 export function toIntlIraqiPhone(raw) {
@@ -333,6 +348,7 @@ export function findNearestNeighborhood(coords) {
 export function calculateDeliveryFee({
   fulfillmentType,
   subtotal,
+  rawSubtotal,
   settings,
   storeInfo,
   branches,
@@ -341,7 +357,8 @@ export function calculateDeliveryFee({
   distancePricingEnabled = true,
   freeDeliveryOverride = false,
 }) {
-  if (fulfillmentType !== 'delivery' || subtotal <= 0) {
+  const qualifyingSubtotal = Number(rawSubtotal ?? subtotal) || 0;
+  if (fulfillmentType !== 'delivery' || qualifyingSubtotal <= 0) {
     return { deliveryFee: 0, distanceKm: null, branch: findNearestBranch(null, branches, storeInfo).branch };
   }
 
@@ -353,7 +370,9 @@ export function calculateDeliveryFee({
   if (!effectiveCoords && deliveryArea) {
     const areaTrim = String(deliveryArea).trim();
     const matched = BAGHDAD_NEIGHBORHOODS.find(
-      (n) => n.nameAr === areaTrim || areaTrim.includes(n.nameAr) || n.nameAr.includes(areaTrim)
+      (n) =>
+        n.nameAr === areaTrim ||
+        (areaTrim.length >= 4 && (areaTrim.includes(n.nameAr) || n.nameAr.includes(areaTrim)))
     );
     if (matched) effectiveCoords = { lat: matched.lat, lng: matched.lng };
   }
@@ -364,7 +383,7 @@ export function calculateDeliveryFee({
     return { deliveryFee: 0, distanceKm, branch };
   }
 
-  if (settings.freeDeliveryThreshold > 0 && subtotal >= settings.freeDeliveryThreshold) {
+  if (settings.freeDeliveryThreshold > 0 && qualifyingSubtotal >= settings.freeDeliveryThreshold) {
     return { deliveryFee: 0, distanceKm, branch };
   }
 
@@ -511,7 +530,7 @@ export function computeLoyaltyStatus(rawPhone, orders, settingsOrNth = 5, menu =
 
   const stampsTarget = nth - 1;
 
-  if (!normalized || normalized.length < 10) {
+  if (!isValidIraqiMobile(normalized)) {
     return {
       validPhone: false,
       completedCount: 0,
@@ -531,9 +550,21 @@ export function computeLoyaltyStatus(rawPhone, orders, settingsOrNth = 5, menu =
   }
 
   // Anti-abuse: ONLY cashier-completed orders earn a loyalty stamp!
-  const completedCount = (orders || []).filter(
-    (o) => o.status === 'completed' && normalizeIraqiPhone(o.customerPhone) === normalized
-  ).length;
+  // Walk completed orders chronologically so an unredeemed reward NEVER evaporates on a pickup or free-delivery order.
+  const completedOrders = (orders || [])
+    .filter((o) => o.status === 'completed' && normalizeIraqiPhone(o.customerPhone) === normalized)
+    .sort((a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+
+  const completedCount = completedOrders.length;
+
+  let stamps = 0;
+  for (const o of completedOrders) {
+    if (o.loyaltyRewardApplied || o.loyaltyFreeDelivery) {
+      stamps = 0;
+    } else {
+      stamps = Math.min(stampsTarget, stamps + 1);
+    }
+  }
 
   // Prevent double-claiming the same reward across multiple concurrent active orders
   const hasPendingRewardClaim = (orders || []).some(
@@ -543,11 +574,11 @@ export function computeLoyaltyStatus(rawPhone, orders, settingsOrNth = 5, menu =
       Boolean(o.loyaltyRewardApplied || o.loyaltyFreeDelivery)
   );
 
-  const stampsEarned = completedCount % nth;
-  const positionInCycle = stampsEarned + 1;
+  const stampsEarned = Math.min(stamps, stampsTarget);
+  const isRewardOrder = stampsEarned >= stampsTarget && !hasPendingRewardClaim;
+  const positionInCycle = isRewardOrder ? nth : stampsEarned + 1;
   const currentOrderNumber = completedCount + 1;
-  const isRewardOrder = positionInCycle === nth && !hasPendingRewardClaim;
-  const ordersUntilReward = isRewardOrder ? 0 : Math.max(0, nth - positionInCycle);
+  const ordersUntilReward = isRewardOrder ? 0 : Math.max(0, stampsTarget - stampsEarned);
 
   return {
     validPhone: true,
@@ -604,6 +635,7 @@ export function evaluatePromoCode(codeRaw, subtotal, promoCodes) {
       type: promo.type,
       value: promo.value,
       maxDiscount: promo.maxDiscount || 0,
+      minSubtotal: minSub,
       labelAr: promo.labelAr || promo.code.toUpperCase(),
     },
     discountAmount,
@@ -674,7 +706,7 @@ export function sanitizeBootstrapPayload({ tenantMeta, tenantData, platform }) {
 export function sanitizePublicOrder(order, branches = [], storeInfo = null) {
   if (!order) return null;
   const phone = normalizeIraqiPhone(order.customerPhone);
-  const hasPhone = phone.length >= 10;
+  const hasPhone = isValidIraqiMobile(phone);
   const maskedPhone = hasPhone ? `${phone.slice(0, 4)}***${phone.slice(-3)}` : '';
   const matchedBranch = (Array.isArray(branches) ? branches : []).find(
     (b) => b.id === order.branchId
@@ -683,6 +715,16 @@ export function sanitizePublicOrder(order, branches = [], storeInfo = null) {
     matchedBranch?.coordinates ||
     branches?.[0]?.coordinates ||
     storeInfo?.coordinates || { lat: 33.3152, lng: 44.3468 };
+  const branchWhatsappIntl =
+    order.branchWhatsappIntl ||
+    matchedBranch?.whatsappIntl ||
+    storeInfo?.whatsappIntl ||
+    '';
+  const branchPhone =
+    order.branchPhone ||
+    matchedBranch?.phone ||
+    storeInfo?.phonePrimary ||
+    '';
 
   return {
     code: order.code,
@@ -697,6 +739,8 @@ export function sanitizePublicOrder(order, branches = [], storeInfo = null) {
     branchId: order.branchId || 'main',
     branchNameAr: order.branchNameAr || '',
     branchCoordinates,
+    branchWhatsappIntl,
+    branchPhone,
     distanceKm: order.distanceKm ?? null,
     pickupSlot: order.pickupSlot,
     pickupStyle: order.pickupStyle,

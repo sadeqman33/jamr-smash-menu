@@ -28,6 +28,7 @@ import {
   isSuperAuthenticated,
   isTenantAdminAuthenticated,
   isTenantExpired,
+  isValidIraqiMobile,
   normalizeIraqiPhone,
   resolveShortMapLink,
   sanitizeBootstrapPayload,
@@ -456,8 +457,8 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       }
       const body = await parseBody(req);
       const normalized = normalizeIraqiPhone(body.phone);
-      if (normalized.length < 10) {
-        return sendJson(req, res, 400, { error: 'يرجى إدخال رقم موبايل عراقي صحيح (07...)' });
+      if (!isValidIraqiMobile(normalized)) {
+        return sendJson(req, res, 400, { error: 'يرجى إدخال رقم موبايل عراقي صحيح من 11 مرتبة (07...)' });
       }
       const existingPhone = normalizeIraqiPhone(order.customerPhone);
       const isAuthed = isTenantAdminAuthenticated(req, slug);
@@ -563,7 +564,9 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       const customerName = String(body.customerName || '').trim();
       const customerPhone = normalizeIraqiPhone(body.customerPhone);
       if (!customerName) return sendJson(req, res, 400, { error: 'يرجى كتابة الاسم' });
-      if (customerPhone.length < 10) return sendJson(req, res, 400, { error: 'يرجى إدخال رقم موبايل عراقي صحيح' });
+      if (!isValidIraqiMobile(customerPhone)) {
+        return sendJson(req, res, 400, { error: 'يرجى إدخال رقم موبايل عراقي صحيح من 11 مرتبة (07...)' });
+      }
       if (fulfillmentType === 'delivery' && !String(body.deliveryArea || '').trim()) {
         return sendJson(req, res, 400, { error: 'يرجى تحديد المنطقة' });
       }
@@ -590,6 +593,8 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         if (features.advancedModifiers) {
           for (const grp of tenantData.modifierGroups || []) {
             if (!grp.categories?.includes(menuItem.categoryId)) continue;
+            if (Array.isArray(grp.includeItemIds) && !grp.includeItemIds.includes(menuItem.id)) continue;
+            if (Array.isArray(grp.excludeItemIds) && grp.excludeItemIds.includes(menuItem.id)) continue;
             const chosenOptId = modSelections[grp.id];
             if (!chosenOptId) continue;
             const opt = (grp.options || []).find((o) => o.id === chosenOptId);
@@ -608,7 +613,12 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         const addonIds = Array.isArray(reqItem.addonIds) ? reqItem.addonIds : [];
         const verifiedAddons = addonIds
           .map((aid) => tenantData.addons.find((a) => a.id === aid))
-          .filter(Boolean)
+          .filter(
+            (a) =>
+              a &&
+              (!Array.isArray(a.includeItemIds) || a.includeItemIds.includes(menuItem.id)) &&
+              (!Array.isArray(a.excludeItemIds) || !a.excludeItemIds.includes(menuItem.id))
+          )
           .map((a) => ({ id: a.id, nameAr: a.nameAr, price: Number(a.price || 0) }));
 
         // Free ingredient removals
@@ -713,6 +723,7 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       const deliveryCalc = calculateDeliveryFee({
         fulfillmentType,
         subtotal: subtotalAfterDiscounts,
+        rawSubtotal: subtotal,
         settings: tenantData.settings,
         storeInfo: tenantData.storeInfo,
         branches: availableBranches,
@@ -721,6 +732,13 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         distancePricingEnabled: features.distancePricing,
         freeDeliveryOverride: promoFreeDelivery || loyaltyFreeDelivery,
       });
+
+      const activeBranchesList = (availableBranches || []).filter((b) => b.active !== false);
+      const requestedPickupBranch =
+        fulfillmentType === 'pickup' && body.branchId
+          ? activeBranchesList.find((b) => b.id === String(body.branchId))
+          : null;
+      const chosenBranch = requestedPickupBranch || deliveryCalc.branch || activeBranchesList[0] || null;
 
       const prefix = slug === 'jamr' ? 'JM' : slug.slice(0, 2).toUpperCase();
       const seq = await adapter.incrementOrderSeq(slug);
@@ -759,9 +777,10 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         deliveryArea: fulfillmentType === 'delivery' ? String(body.deliveryArea || '').trim() : '',
         deliveryLandmark: fulfillmentType === 'delivery' ? String(body.deliveryLandmark || '').trim() : '',
         gpsLocation,
-        branchId: deliveryCalc.branch?.id || 'main',
-        branchNameAr: deliveryCalc.branch?.nameAr || tenantData.storeInfo.addressShort || '',
-        branchWhatsappIntl: deliveryCalc.branch?.whatsappIntl || tenantData.storeInfo.whatsappIntl || '',
+        branchId: chosenBranch?.id || 'main',
+        branchNameAr: chosenBranch?.nameAr || tenantData.storeInfo.addressShort || '',
+        branchWhatsappIntl: chosenBranch?.whatsappIntl || tenantData.storeInfo.whatsappIntl || '',
+        branchPhone: chosenBranch?.phone || tenantData.storeInfo.phonePrimary || '',
         distanceKm: deliveryCalc.distanceKm,
         pickupSlot: fulfillmentType === 'pickup' ? String(body.pickupSlot || 'asap') : null,
         pickupStyle: fulfillmentType === 'pickup' ? String(body.pickupStyle || 'counter') : null,
