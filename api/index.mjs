@@ -1,5 +1,6 @@
 import { neon } from '@neondatabase/serverless';
 import {
+  CRISPY_INITIAL_STORE,
   FORNO_INITIAL_STORE,
   INITIAL_PLATFORM_CONFIG,
   INITIAL_STORE,
@@ -49,6 +50,8 @@ function getMemoryDb() {
     const initialOrders = structuredClone(INITIAL_STORE.orders || []);
     const fornoData = normalizeTenantData(structuredClone(FORNO_INITIAL_STORE));
     const fornoOrders = structuredClone(FORNO_INITIAL_STORE.orders || []);
+    const crispyData = normalizeTenantData(structuredClone(CRISPY_INITIAL_STORE));
+    const crispyOrders = structuredClone(CRISPY_INITIAL_STORE.orders || []);
     const pinHash = hashSecret(process.env.ADMIN_PASSWORD || '2026');
     memoryDb = {
       platform: structuredClone(INITIAL_PLATFORM_CONFIG),
@@ -79,10 +82,23 @@ function getMemoryDb() {
           },
           data: fornoData,
         },
+        crispy: {
+          meta: {
+            slug: 'crispy',
+            customDomain: '',
+            plan: 'diwan',
+            billingCycle: 'lifetime',
+            status: 'active',
+            expiresAt: null,
+            adminPinHash: pinHash,
+          },
+          data: crispyData,
+        },
       },
       ordersByTenant: {
         jamr: initialOrders,
         forno: fornoOrders,
+        crispy: crispyOrders,
       },
     };
   }
@@ -308,6 +324,46 @@ async function ensureNeonSchema(sql) {
       UPDATE maazab_tenants
       SET data = ${JSON.stringify(fornoUpgraded)}::jsonb, updated_at = NOW()
       WHERE slug = 'forno'
+    `;
+  }
+
+  // Seed or migrate 'crispy' flagship Crispy Chicken & Iraqi Rizo demo tenant seamlessly
+  const crispyRows = await sql`SELECT slug, data FROM maazab_tenants WHERE slug = 'crispy' LIMIT 1`;
+  if (!crispyRows.length) {
+    const crispyData = normalizeTenantData(structuredClone(CRISPY_INITIAL_STORE));
+    crispyData.settings.seedVersion = SHOWROOM_SEED_VERSION;
+    const pinHash = hashSecret(process.env.ADMIN_PASSWORD || '2026');
+    await sql`
+      INSERT INTO maazab_tenants (slug, custom_domain, plan, billing_cycle, status, expires_at, admin_pin_hash, data, updated_at)
+      VALUES ('crispy', '', 'diwan', 'lifetime', 'active', NULL, ${pinHash}, ${JSON.stringify(crispyData)}::jsonb, NOW())
+      ON CONFLICT (slug) DO NOTHING
+    `;
+    for (const o of CRISPY_INITIAL_STORE.orders || []) {
+      const id = `crispy::${o.code}`;
+      await sql`
+        INSERT INTO maazab_orders (id, tenant_slug, code, request_id, customer_phone, status, total, data, created_at, updated_at)
+        VALUES (
+          ${id},
+          'crispy',
+          ${o.code},
+          ${o.requestId || null},
+          ${String(o.customerPhone || '')},
+          ${o.status || 'new'},
+          ${Math.round(Number(o.total || 0))},
+          ${JSON.stringify(o)}::jsonb,
+          ${o.createdAt || new Date().toISOString()}::timestamptz,
+          ${o.updatedAt || new Date().toISOString()}::timestamptz
+        )
+        ON CONFLICT (id) DO NOTHING
+      `;
+    }
+  } else if (Number(crispyRows[0].data?.settings?.seedVersion || 0) < SHOWROOM_SEED_VERSION) {
+    const crispyUpgraded = normalizeTenantData(structuredClone(CRISPY_INITIAL_STORE));
+    crispyUpgraded.settings.seedVersion = SHOWROOM_SEED_VERSION;
+    await sql`
+      UPDATE maazab_tenants
+      SET data = ${JSON.stringify(crispyUpgraded)}::jsonb, updated_at = NOW()
+      WHERE slug = 'crispy'
     `;
   }
 

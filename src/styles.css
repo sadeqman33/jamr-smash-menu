@@ -80,6 +80,48 @@
   animation: burgerCrownFloat 3.2s ease-in-out infinite;
 }
 
+@keyframes trayItemDrop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -68%) scale(0.82);
+  }
+  70% {
+    opacity: 1;
+    transform: translate(-50%, -48%) scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+.tray-item-drop {
+  animation: trayItemDrop 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes trayDeltaFlash {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.9);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.95);
+  }
+}
+
+.tray-delta-pop {
+  animation: trayDeltaFlash 1.15s ease-out forwards;
+}
+
 .stage-cutout-shadow {
   filter: drop-shadow(0 16px 18px rgba(6, 20, 14, 0.58));
 }

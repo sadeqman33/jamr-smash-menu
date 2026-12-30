@@ -21,6 +21,8 @@ import {
 
 const FEATURE_LABELS_AR = [
   { key: 'burgerBuilder', label: '🍔 اصنع برجرك بنفسك (طبقات حقيقية)' },
+  { key: 'pizzaBuilder', label: '🍕 اصنع بيتزتك عالحطب (نص بنص)' },
+  { key: 'trayBuilder', label: '🍗 صمّم صينية الكرسبي والريزو' },
   { key: 'qrPager', label: '🔔 البيجر الرقمي بالـ QR ورادار السيارة' },
   { key: 'loyalty', label: '🎁 بطاقة أختام الولاء البصرية' },
   { key: 'mapPicker', label: '🗺️ خريطة بغداد وفك روابط Maps/Waze' },

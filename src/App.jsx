@@ -24,19 +24,20 @@ function parseLocation() {
   const promoCode = params.get('promo') || '';
   const openBuilder = params.get('builder') === '1';
   const openPizza = params.get('pizza') === '1';
+  const openTray = params.get('tray') === '1';
   const dish = (params.get('dish') || '').toLowerCase();
 
   if (pathname === '/super-admin') {
-    return { view: 'super-admin', slug: null, previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, dish, isCheckout: false };
+    return { view: 'super-admin', slug: null, previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, openTray, dish, isCheckout: false };
   }
   if (pathname === '/admin') {
-    return { view: 'admin', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, dish, isCheckout: false };
+    return { view: 'admin', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, openTray, dish, isCheckout: false };
   }
   if (pathname === '/demo') {
-    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, dish, isCheckout: false };
+    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, openTray, dish, isCheckout: false };
   }
   if (pathname === '/checkout') {
-    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, dish, isCheckout: true };
+    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, openTray, dish, isCheckout: true };
   }
 
   const tenantPagerMatch = pathname.match(/^\/s\/([a-z0-9-]+)\/pager\/([A-Za-z0-9-]+)$/i);
@@ -104,12 +105,13 @@ function parseLocation() {
       promoCode,
       openBuilder,
       openPizza,
+      openTray,
       dish,
       isCheckout: false,
     };
   }
 
-  return { view: 'landing', slug: null, previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, dish, isCheckout: false };
+  return { view: 'landing', slug: null, previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, openTray, dish, isCheckout: false };
 }
 
 const EMPTY_STATS = {
@@ -499,6 +501,7 @@ export default function App() {
           plans={platformData?.plans || []}
           demoSlug={platformData?.demoSlug || 'jamr'}
           pizzaDemoSlug={platformData?.pizzaDemoSlug || 'forno'}
+          crispyDemoSlug={platformData?.crispyDemoSlug || 'crispy'}
           initialDish={loc.dish}
           onOpenDemo={(slugOrPath, theme) => {
             if (String(slugOrPath || '').startsWith('/')) {
@@ -571,6 +574,7 @@ export default function App() {
           settings={bootData.settings}
           burgerBuilder={bootData.burgerBuilder}
           pizzaBuilder={bootData.pizzaBuilder}
+          trayBuilder={bootData.trayBuilder}
           categories={bootData.categories}
           menu={bootData.menu}
           orders={orders}
@@ -597,6 +601,7 @@ export default function App() {
           modifierGroups={bootData.modifierGroups}
           burgerBuilder={bootData.burgerBuilder}
           pizzaBuilder={bootData.pizzaBuilder}
+          trayBuilder={bootData.trayBuilder}
           addons={bootData.addons}
           menu={bootData.menu}
           baghdadAreas={bootData.baghdadAreas}
@@ -615,6 +620,7 @@ export default function App() {
           initialPromoCode={loc.promoCode}
           initialBuilderOpen={Boolean(loc.openBuilder)}
           initialPizzaOpen={Boolean(loc.openPizza)}
+          initialTrayOpen={Boolean(loc.openTray)}
         />
       )}
     </>

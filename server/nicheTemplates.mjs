@@ -1,4 +1,4 @@
-import { INITIAL_STORE } from './seed.mjs';
+import { CRISPY_INITIAL_STORE, INITIAL_STORE } from './seed.mjs';
 import { BAGHDAD_NEIGHBORHOODS } from './core.mjs';
 
 export const NICHE_TEMPLATE_CATALOG = [
@@ -25,6 +25,12 @@ export const NICHE_TEMPLATE_CATALOG = [
     labelAr: '🍕 بيتزا ومعجنات',
     descAr: 'بيتزا حطب نابولي، أصابع موزاريلا، بوكسات عائلية ومشروبات',
     defaultTheme: 'clean',
+  },
+  {
+    id: 'crispy',
+    labelAr: '🍗 كرسبي وريزو وبروستد',
+    descAr: 'بروستد مقرمش، ريزو عراقي، زنجر + ميزة «صمّم صينية الكرسبي والريزو»',
+    defaultTheme: 'joeburger',
   },
   {
     id: 'empty',
@@ -542,6 +548,17 @@ export function buildTenantSeedFromTemplate({
     base.menu = pack.menu;
     base.burgerBuilder = { ...base.burgerBuilder, enabled: false };
     base.pizzaBuilder = { ...(base.pizzaBuilder || {}), enabled: true };
+  } else if (templateId === 'crispy') {
+    const pack = structuredClone(CRISPY_INITIAL_STORE);
+    subtitleAr = pack.storeInfo.subtitleAr;
+    tagline = pack.storeInfo.tagline;
+    base.categories = pack.categories;
+    base.modifierGroups = pack.modifierGroups;
+    base.addons = pack.addons;
+    base.menu = pack.menu;
+    base.burgerBuilder = { ...base.burgerBuilder, enabled: false };
+    base.pizzaBuilder = { ...(base.pizzaBuilder || {}), enabled: false };
+    base.trayBuilder = { ...(pack.trayBuilder || {}), enabled: true };
   } else if (templateId === 'empty') {
     const pack = buildEmptyPack();
     subtitleAr = pack.subtitleAr;

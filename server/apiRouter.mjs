@@ -19,6 +19,7 @@ import {
   computeStats,
   evaluateCustomBurger,
   evaluateCustomPizza,
+  evaluateCustomTray,
   evaluatePromoCode,
   evaluateTenantLifecycle,
   findNearbyCustomers,
@@ -37,6 +38,7 @@ import {
   isValidIraqiMobile,
   normalizeBurgerBuilderConfig,
   normalizePizzaBuilderConfig,
+  normalizeTrayBuilderConfig,
   normalizeIraqiPhone,
   resolveEffectiveFeatures,
   resolveShortMapLink,
@@ -150,6 +152,7 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         plans: getActivePlansCatalog(platform),
         demoSlug: 'jamr',
         pizzaDemoSlug: 'forno',
+        crispyDemoSlug: 'crispy',
         hostTenantSlug: hostTenantSlug || null,
       });
     }
@@ -851,7 +854,7 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
           return sendJson(req, res, 403, { error: 'حذف المطاعم مخصّص للمالك (Owner) فقط' });
         }
         const slug = tenantMatch[1].toLowerCase();
-        if (slug === 'jamr' || slug === 'forno') {
+        if (slug === 'jamr' || slug === 'forno' || slug === 'crispy') {
           return sendJson(req, res, 400, { error: 'لا يمكن حذف المطعم النموذجي الافتراضي' });
         }
         const found = await adapter.getTenant(slug);
@@ -1425,6 +1428,35 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       });
     }
 
+    // Public Customer Self-Cancel (Free ONLY while order status === 'new' before kitchen starts preparing!)
+    const cancelMatch = subPath.match(/^\/orders\/([A-Za-z0-9-]+)\/cancel$/);
+    if (req.method === 'POST' && cancelMatch) {
+      const code = cancelMatch[1].toUpperCase();
+      const order = await adapter.getOrderByCode(slug, code);
+      if (!order) return sendJson(req, res, 404, { error: 'الطلب غير موجود' });
+      const body = await parseBody(req);
+      const reqPhone = normalizeIraqiPhone(body.customerPhone);
+      const orderPhone = normalizeIraqiPhone(order.customerPhone);
+      if (orderPhone && reqPhone !== orderPhone) {
+        return sendJson(req, res, 403, { error: 'يرجى تأكيد رقم الموبايل المسجّل على الطلب للإلغاء' });
+      }
+      if (order.status !== 'new') {
+        return sendJson(req, res, 409, {
+          error: 'بدأ المطبخ بتحضير طلبك بالفعل ولا يمكن إلغاؤه الآن',
+        });
+      }
+      const updated = await adapter.updateOrder(slug, code, {
+        status: 'cancelled',
+        cancelReason: 'ملغي من الزبون قبل بدء التحضير',
+      });
+      const allOrders = await adapter.listOrders(slug);
+      onBroadcast(slug, 'order:updated', { order: updated, stats: computeStats(allOrders) });
+      return sendJson(req, res, 200, {
+        ok: true,
+        order: sanitizePublicOrder(updated, tenantData.branches, tenantData.storeInfo),
+      });
+    }
+
     // Create Order (Public Customer Checkout — Idempotent + Server-Verified)
     if (req.method === 'POST' && subPath === '/orders') {
       if (isTenantExpired(tenantMeta, platform)) {
@@ -1514,6 +1546,31 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
             addons: evalRes.addons,
             removals: [],
             customPizza: reqItem.customPizza,
+            lineTotal,
+          });
+          continue;
+        }
+
+        // Custom Crispy & Rizo Tray Builder virtual item (100% server-verified batches, flavors, loaded fries & combo discount!)
+        if (reqItem.itemId === '__custom_tray__' || reqItem.customTray) {
+          if (!features.trayBuilder || !tenantData.trayBuilder?.enabled) {
+            return sendJson(req, res, 400, { error: 'ميزة «صمّم صينية الكرسبي والريزو» غير متاحة حالياً' });
+          }
+          const evalRes = evaluateCustomTray(reqItem.customTray, tenantData.trayBuilder);
+          if (!evalRes.valid) {
+            return sendJson(req, res, 400, { error: evalRes.error });
+          }
+          const lineTotal = evalRes.unitPrice * qty;
+          subtotal += lineTotal;
+          verifiedItems.push({
+            itemId: '__custom_tray__',
+            nameAr: evalRes.titleAr,
+            unitPrice: evalRes.unitPrice,
+            quantity: qty,
+            modifiers: evalRes.modifiers,
+            addons: evalRes.addons,
+            removals: [],
+            customTray: reqItem.customTray,
             lineTotal,
           });
           continue;
@@ -2357,6 +2414,21 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       await adapter.saveTenantData(slug, tenantData);
       onBroadcast(slug, 'settings:updated', { settings: tenantData.settings });
       return sendJson(req, res, 200, { ok: true, pizzaBuilder: tenantData.pizzaBuilder });
+    }
+
+    // Update Crispy & Rizo Tray Builder Config (Azeema / Diwan / Signature)
+    if (req.method === 'PATCH' && subPath === '/tray-builder') {
+      if (!features.trayBuilder) {
+        return sendJson(req, res, 403, { error: 'ميزة «صمّم صينيتك» متاحة في باقة مَعزَب عَزيمة فأعلى' });
+      }
+      const body = await parseBody(req);
+      tenantData.trayBuilder = normalizeTrayBuilderConfig({
+        ...(tenantData.trayBuilder || {}),
+        ...(body && typeof body === 'object' ? body : {}),
+      });
+      await adapter.saveTenantData(slug, tenantData);
+      onBroadcast(slug, 'settings:updated', { settings: tenantData.settings });
+      return sendJson(req, res, 200, { ok: true, trayBuilder: tenantData.trayBuilder });
     }
 
     return sendJson(req, res, 404, { error: 'Endpoint not found' });

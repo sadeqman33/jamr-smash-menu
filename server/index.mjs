@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  CRISPY_INITIAL_STORE,
   FORNO_INITIAL_STORE,
   INITIAL_PLATFORM_CONFIG,
   INITIAL_STORE,
@@ -45,6 +46,7 @@ const MIME_TYPES = {
 function createFreshFileDb() {
   const jamrData = normalizeTenantData(structuredClone(INITIAL_STORE));
   const fornoData = normalizeTenantData(structuredClone(FORNO_INITIAL_STORE));
+  const crispyData = normalizeTenantData(structuredClone(CRISPY_INITIAL_STORE));
   const pinHash = hashSecret(process.env.ADMIN_PASSWORD || '2026');
   return {
     platform: structuredClone(INITIAL_PLATFORM_CONFIG),
@@ -75,10 +77,23 @@ function createFreshFileDb() {
         },
         data: fornoData,
       },
+      crispy: {
+        meta: {
+          slug: 'crispy',
+          customDomain: '',
+          plan: 'diwan',
+          billingCycle: 'lifetime',
+          status: 'active',
+          expiresAt: null,
+          adminPinHash: pinHash,
+        },
+        data: crispyData,
+      },
     },
     ordersByTenant: {
       jamr: structuredClone(INITIAL_STORE.orders || []),
       forno: structuredClone(FORNO_INITIAL_STORE.orders || []),
+      crispy: structuredClone(CRISPY_INITIAL_STORE.orders || []),
     },
   };
 }
@@ -131,6 +146,27 @@ function ensureStore() {
           data: fornoUpgraded,
         };
         parsed.ordersByTenant.forno = structuredClone(FORNO_INITIAL_STORE.orders || []);
+        fs.writeFileSync(DATA_FILE, JSON.stringify(parsed, null, 2), 'utf8');
+      }
+      if (
+        !parsed.tenants.crispy ||
+        Number(parsed.tenants.crispy.data?.settings?.seedVersion || 0) < SHOWROOM_SEED_VERSION
+      ) {
+        const crispyUpgraded = normalizeTenantData(structuredClone(CRISPY_INITIAL_STORE));
+        crispyUpgraded.settings.seedVersion = SHOWROOM_SEED_VERSION;
+        parsed.tenants.crispy = {
+          meta: parsed.tenants.crispy?.meta || {
+            slug: 'crispy',
+            customDomain: '',
+            plan: 'diwan',
+            billingCycle: 'lifetime',
+            status: 'active',
+            expiresAt: null,
+            adminPinHash: hashSecret(process.env.ADMIN_PASSWORD || '2026'),
+          },
+          data: crispyUpgraded,
+        };
+        parsed.ordersByTenant.crispy = structuredClone(CRISPY_INITIAL_STORE.orders || []);
         fs.writeFileSync(DATA_FILE, JSON.stringify(parsed, null, 2), 'utf8');
       }
       return parsed;

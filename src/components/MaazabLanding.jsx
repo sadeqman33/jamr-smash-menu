@@ -24,10 +24,61 @@ import { cn } from '../lib/cn';
 import { apiRequest, formatIQD, toWhatsappLink } from '../lib/api';
 import { PizzaPhotoStage } from './PizzaPhotoStage';
 import { BurgerPhotoStack } from './BurgerPhotoStack';
+import { TrayPhotoStage } from './TrayPhotoStage';
 import { evaluateCustomPizzaClient } from '../lib/pizzaBuilder';
 import { evaluateCustomBurgerClient } from '../lib/burgerBuilder';
+import { evaluateCustomTrayClient } from '../lib/trayBuilder';
 
-const VALID_LANDING_DISHES = ['pizza', 'burger', 'shawarma', 'cafe'];
+const VALID_LANDING_DISHES = ['crispy', 'pizza', 'burger', 'shawarma', 'cafe'];
+
+const HERO_TRAY_MINI_CFG = {
+  comboDiscount: 1000,
+  maxMains: 4,
+  maxRizos: 2,
+  maxFries: 2,
+  maxSides: 4,
+  maxDips: 6,
+  maxDrinks: 4,
+  chickenItems: [
+    { id: 'broasted-3pc', nameAr: '٣ قطع بروستد مقرمش', price: 6500, calories: 680, hasFlavor: true, available: true },
+    { id: 'tenders-3pc', nameAr: '٣ قطع ستربس كرسبي', price: 5500, calories: 460, hasFlavor: true, available: true },
+    { id: 'wings-5pc', nameAr: '٥ أجنحة مقرمشة', price: 5000, calories: 440, hasFlavor: true, available: true },
+    { id: 'zinger-sand', nameAr: 'ساندويتش زنجر كرسبي', price: 5500, calories: 540, hasFlavor: false, available: true },
+  ],
+  flavors: [
+    { id: 'classic', nameAr: 'خلطة القرمشة الذهبية', shortAr: 'أصلي ذهبي', price: 0, calories: 0, available: true },
+    { id: 'nashville', nameAr: 'ناشفيل حار أحمر', shortAr: 'ناشفيل حار', price: 1000, calories: 65, available: true },
+    { id: 'honey-bbq', nameAr: 'باربيكيو عسل مدخن', shortAr: 'باربيكيو عسل', price: 1000, calories: 80, available: true },
+  ],
+  heatLevels: [
+    { id: 'mild', nameAr: 'عادي بدون حرارة', shortAr: 'عادي', price: 0, available: true },
+    { id: 'hot', nameAr: 'حار ناري 🔥', shortAr: 'حار ناري', price: 250, available: true },
+  ],
+  rizoItems: [
+    { id: 'rizo-classic', nameAr: 'ريزو عراقي باربيكيو', price: 5500, calories: 620, available: true },
+    { id: 'rizo-spicy', nameAr: 'ريزو ناري داينمايت', price: 6000, calories: 650, available: true },
+    { id: 'rizo-cheese', nameAr: 'ريزو غرقان شيدر ذائب', price: 6250, calories: 710, available: true },
+  ],
+  friesItems: [
+    { id: 'curly', nameAr: 'فنجر كيرلي مبهر', shortAr: 'كيرلي', price: 3000, calories: 360, available: true },
+    { id: 'crinkle', nameAr: 'فنجر كرنكل ذهبي', shortAr: 'كرنكل', price: 2500, calories: 330, available: true },
+  ],
+  loadedToppings: [
+    { id: 'cheese-melt', nameAr: 'تغريق شيدر ذائب', shortAr: 'شيدر ذائب', price: 1250, calories: 120, available: true },
+    { id: 'jalapeno-bits', nameAr: 'هالبينو حار مفروم', shortAr: 'هالبينو', price: 500, calories: 15, available: true },
+  ],
+  sides: [
+    { id: 'coleslaw', nameAr: 'علبة كول سلو كريمي', price: 1500, calories: 160, available: true },
+    { id: 'garlic-toum', nameAr: 'علبة ثومية مخفوقة', price: 1000, calories: 180, available: true },
+  ],
+  dips: [
+    { id: 'bbq-dip', nameAr: 'باربيكيو مدخن', price: 500, calories: 60, color: '#4A170D', available: true },
+    { id: 'dynamite-dip', nameAr: 'داينمايت حار', price: 750, calories: 85, color: '#F26A24', available: true },
+  ],
+  drinks: [
+    { id: 'pepsi', nameAr: 'بيبسي مثلج', price: 1250, calories: 150, available: true },
+  ],
+};
 
 const HERO_PIZZA_MINI_CFG = {
   maxToppings: 8,
@@ -88,6 +139,19 @@ const HERO_BURGER_MINI_CFG = {
 };
 
 const NICHE_LANDING_PROFILES = {
+  crispy: {
+    id: 'crispy',
+    tabLabel: '🍗 الكرسبي والريزو',
+    nicheNameAr: 'مطاعم الكرسبي والبروستد والريزو',
+    badge: 'مخصص لمطاعم الكرسبي والكنتاكي والريزو في العراق 🍗',
+    headlineStart: 'خلّي زبائنك يصمّمون صينية الكرسبي والريزو لايف..',
+    headlineAccent: 'بدون ٢٥٪ عمولة',
+    headlineEnd: 'تطبيقات التوصيل.',
+    lead: 'مع مَعزَب تحصل على «صمّم صينيتك» التفاعلي بصور حقيقية على صينية كرافت: بروستد، تندرز، ناشفيل حار، ريزو عراقي، فنجر غرقان شيدر، وخصم كومبو تلقائي يرفع قيمة الفاتورة فوراً.',
+    demoCta: '🍗 جرّب صينية ومختبر «قرمشة وريزو» لايف',
+    avgOrderIQD: 16500,
+    defaultDailyOrders: 40,
+  },
   pizza: {
     id: 'pizza',
     tabLabel: '🍕 مطاعم البيتزا',
@@ -182,6 +246,7 @@ export function MaazabLanding({
   plans = [],
   demoSlug = 'jamr',
   pizzaDemoSlug = 'forno',
+  crispyDemoSlug = 'crispy',
   initialDish = '',
   onOpenDemo,
   onOpenSuperAdmin,
@@ -223,7 +288,19 @@ export function MaazabLanding({
     }
   }
 
-  // Interactive Hero Phone states (visitors can play with real Pizza & Burger builders right on the landing page!)
+  // Interactive Hero Phone states (visitors can play with real Crispy Tray, Pizza & Burger builders right on the landing page!)
+  const [heroTray, setHeroTray] = useState({
+    chickenBatches: [
+      { uid: 'hc-1', itemId: 'broasted-3pc', flavorId: 'classic', heatId: 'mild' },
+    ],
+    rizoBatches: [{ uid: 'hr-1', itemId: 'rizo-classic' }],
+    friesBatches: [{ uid: 'hf-1', itemId: 'curly', toppings: [] }],
+    sides: { coleslaw: 1 },
+    dips: { 'dynamite-dip': 1 },
+    drinks: { pepsi: 1 },
+    dineMode: 'dine_in',
+    customName: '',
+  });
   const [heroPizza, setHeroPizza] = useState({
     sizeId: 'medium',
     crustId: 'neapolitan',
@@ -266,7 +343,9 @@ export function MaazabLanding({
   }
 
   function openNicheDemo() {
-    if (activeDish === 'pizza') {
+    if (activeDish === 'crispy') {
+      onOpenDemo(`/s/${crispyDemoSlug}?builder=1`);
+    } else if (activeDish === 'pizza') {
       onOpenDemo(`/s/${pizzaDemoSlug}?builder=1`);
     } else if (activeDish === 'burger') {
       onOpenDemo(`/s/${demoSlug}?builder=1`);
@@ -277,6 +356,10 @@ export function MaazabLanding({
     }
   }
 
+  const heroTrayEval = useMemo(
+    () => evaluateCustomTrayClient(heroTray, HERO_TRAY_MINI_CFG),
+    [heroTray]
+  );
   const heroPizzaEval = useMemo(
     () => evaluateCustomPizzaClient(heroPizza, HERO_PIZZA_MINI_CFG),
     [heroPizza]
@@ -491,6 +574,150 @@ export function MaazabLanding({
 
               {/* iPhone Mockup Frame */}
               <div className="mx-auto overflow-hidden rounded-[26px] border-[5px] border-[#1A1412] bg-[#FAF6F0] text-[#1E1410] shadow-2xl">
+                {/* === 0. LIVE INTERACTIVE CRISPY & RIZO TRAY BUILDER PHONE (?dish=crispy) === */}
+                {activeDish === 'crispy' && (
+                  <div className="p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-black text-[#C8102E]">قرمشة وريزو · صمّم صينيتك</div>
+                        <div className="text-[10px] font-semibold text-[#7A6B60]">
+                          بروستد + ريزو + فنجر · جرّب النكهات
+                        </div>
+                      </div>
+                      {heroTrayEval.comboDiscountApplied > 0 && (
+                        <span className="rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[10px] font-black text-[#15803D]">
+                          وفر {formatIQD(heroTrayEval.comboDiscountApplied)}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="my-1.5 flex h-[194px] items-center justify-center rounded-2xl bg-[radial-gradient(circle,#FFFDF9_0%,#F6E8D5_100%)] px-1">
+                      <TrayPhotoStage
+                        spec={heroTray}
+                        trayConfig={HERO_TRAY_MINI_CFG}
+                        compact
+                      />
+                    </div>
+
+                    {/* Playable 1-Tap Tray Interactive Chips */}
+                    <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHeroTray((prev) => ({
+                            ...prev,
+                            chickenBatches: (prev.chickenBatches || []).map((b, i) =>
+                              i === 0
+                                ? {
+                                    ...b,
+                                    flavorId: b.flavorId === 'nashville' ? 'classic' : 'nashville',
+                                    heatId: b.flavorId === 'nashville' ? 'mild' : 'hot',
+                                  }
+                                : b
+                            ),
+                          }))
+                        }
+                        className={cn(
+                          'h-7 rounded-full border px-2.5 text-[10.5px] font-extrabold transition-all',
+                          heroTray.chickenBatches?.[0]?.flavorId === 'nashville'
+                            ? 'border-[#C8102E] bg-[#C8102E] text-white shadow-xs'
+                            : 'border-[#E2D4C3] bg-white text-[#4A382D]'
+                        )}
+                      >
+                        🌶️ ناشفيل أحمر
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHeroTray((prev) => ({
+                            ...prev,
+                            friesBatches: (prev.friesBatches || []).map((f, i) =>
+                              i === 0
+                                ? {
+                                    ...f,
+                                    toppings: f.toppings?.includes('cheese-melt')
+                                      ? []
+                                      : ['cheese-melt'],
+                                  }
+                                : f
+                            ),
+                          }))
+                        }
+                        className={cn(
+                          'h-7 rounded-full border px-2.5 text-[10.5px] font-extrabold transition-all',
+                          heroTray.friesBatches?.[0]?.toppings?.includes('cheese-melt')
+                            ? 'border-[#D97706] bg-[#D97706] text-white shadow-xs'
+                            : 'border-[#E2D4C3] bg-white text-[#4A382D]'
+                        )}
+                      >
+                        🧀 تغريق شيدر
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHeroTray((prev) => {
+                            const hasZinger = prev.chickenBatches.some((b) => b.itemId === 'zinger-sand');
+                            return {
+                              ...prev,
+                              chickenBatches: hasZinger
+                                ? prev.chickenBatches.filter((b) => b.itemId !== 'zinger-sand')
+                                : [
+                                    ...prev.chickenBatches,
+                                    { uid: 'hc-z', itemId: 'zinger-sand', flavorId: 'classic', heatId: 'mild' },
+                                  ],
+                            };
+                          })
+                        }
+                        className={cn(
+                          'h-7 rounded-full border px-2.5 text-[10.5px] font-extrabold transition-all',
+                          heroTray.chickenBatches.some((b) => b.itemId === 'zinger-sand')
+                            ? 'border-[#C8102E] bg-[#C8102E] text-white shadow-xs'
+                            : 'border-[#E2D4C3] bg-white text-[#4A382D]'
+                        )}
+                      >
+                        🍔 +زنجر كرسبي
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHeroTray((prev) => ({
+                            ...prev,
+                            rizoBatches: [
+                              {
+                                uid: 'hr-1',
+                                itemId:
+                                  prev.rizoBatches?.[0]?.itemId === 'rizo-cheese'
+                                    ? 'rizo-classic'
+                                    : 'rizo-cheese',
+                              },
+                            ],
+                          }))
+                        }
+                        className={cn(
+                          'h-7 rounded-full border px-2.5 text-[10.5px] font-extrabold transition-all',
+                          heroTray.rizoBatches?.[0]?.itemId === 'rizo-cheese'
+                            ? 'border-[#1E1410] bg-[#1E1410] text-[#FFB020]'
+                            : 'border-[#E2D4C3] bg-white text-[#4A382D]'
+                        )}
+                      >
+                        🍚 ريزو شيدر
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenDemo(`/s/${crispyDemoSlug}?builder=1`)}
+                      className="mt-2.5 flex h-10 w-full items-center justify-between rounded-xl bg-[#C8102E] px-3 text-xs font-black text-white shadow-sm hover:bg-[#A60D25]"
+                    >
+                      <span>افتح مختبر صينية الكرسبي ←</span>
+                      <span className="tabular text-[#FFB020]">{formatIQD(heroTrayEval.unitPrice)}</span>
+                    </button>
+                  </div>
+                )}
+
                 {/* === 1. LIVE INTERACTIVE PIZZA BUILDER PHONE (?dish=pizza) === */}
                 {activeDish === 'pizza' && (
                   <div className="p-3">
@@ -1376,6 +1603,7 @@ export function MaazabLanding({
                         onChange={(e) => setLeadForm({ ...leadForm, niche: e.target.value })}
                         className="h-10 w-full rounded-xl border border-[#E7E4DE] bg-white px-2.5 text-xs font-bold"
                       >
+                        <option value="crispy">🍗 كرسبي وبروستد وريزو</option>
                         <option value="burger">🍔 برجر وسماش</option>
                         <option value="shawarma">🌯 شاورما ومشاوي</option>
                         <option value="cafe">☕ كافيه وحلويات</option>

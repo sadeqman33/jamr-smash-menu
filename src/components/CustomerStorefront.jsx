@@ -55,6 +55,7 @@ import { buildStageCssVars, resolveStagePalette, STAGE_PALETTE_OPTIONS } from '.
 import { locateFastGps } from '../lib/gps';
 import { evaluateCustomBurgerClient, serializeCustomBurgerKey } from '../lib/burgerBuilder';
 import { evaluateCustomPizzaClient, serializeCustomPizzaKey } from '../lib/pizzaBuilder';
+import { evaluateCustomTrayClient, serializeCustomTrayKey } from '../lib/trayBuilder';
 
 const loadBaghdadLocationPicker = () => import('./BaghdadLocationPicker');
 const BaghdadLocationPicker = lazy(loadBaghdadLocationPicker);
@@ -62,6 +63,8 @@ const loadBurgerBuilderSheet = () => import('./BurgerBuilderSheet');
 const BurgerBuilderSheet = lazy(loadBurgerBuilderSheet);
 const loadPizzaBuilderSheet = () => import('./PizzaBuilderSheet');
 const PizzaBuilderSheet = lazy(loadPizzaBuilderSheet);
+const loadTrayBuilderSheet = () => import('./TrayBuilderSheet');
+const TrayBuilderSheet = lazy(loadTrayBuilderSheet);
 
 const PICKUP_SLOTS = [
   { id: 'asap', label: 'أقرب وقت' },
@@ -116,6 +119,7 @@ export function CustomerStorefront({
   modifierGroups = [],
   burgerBuilder = null,
   pizzaBuilder = null,
+  trayBuilder = null,
   addons = [],
   menu = [],
   baghdadAreas = [],
@@ -131,6 +135,7 @@ export function CustomerStorefront({
   initialPromoCode = '',
   initialBuilderOpen = false,
   initialPizzaOpen = false,
+  initialTrayOpen = false,
 }) {
   const features = tenantMeta?.features || {};
   const isSuspendedOrExpired = Boolean(tenantMeta?.isExpired);
@@ -200,6 +205,9 @@ export function CustomerStorefront({
   const [editingBuilderEntry, setEditingBuilderEntry] = useState(null);
   const [pizzaBuilderOpen, setPizzaBuilderOpen] = useState(false);
   const [editingPizzaEntry, setEditingPizzaEntry] = useState(null);
+  const [trayBuilderOpen, setTrayBuilderOpen] = useState(false);
+  const [editingTrayEntry, setEditingTrayEntry] = useState(null);
+  const [cancellingOrder, setCancellingOrder] = useState(false);
   const [selectedModifiers, setSelectedModifiers] = useState({});
   const [selectedAddonIds, setSelectedAddonIds] = useState([]);
   const [selectedRemovals, setSelectedRemovals] = useState([]);
@@ -276,17 +284,19 @@ export function CustomerStorefront({
     return () => clearTimeout(t);
   }, [features.mapPicker, cart.length]);
 
-  // Preload Burger / Pizza Builder sheet chunks silently after idle so opening feels instantaneous
+  // Preload Burger / Pizza / Tray Builder sheet chunks silently after idle so opening feels instantaneous
   const canUseBurgerBuilder = Boolean(features.burgerBuilder && burgerBuilder?.enabled);
   const canUsePizzaBuilder = Boolean(features.pizzaBuilder && pizzaBuilder?.enabled);
+  const canUseTrayBuilder = Boolean(features.trayBuilder && trayBuilder?.enabled);
   useEffect(() => {
-    if (!canUseBurgerBuilder && !canUsePizzaBuilder) return;
+    if (!canUseBurgerBuilder && !canUsePizzaBuilder && !canUseTrayBuilder) return;
     const t = setTimeout(() => {
       if (canUseBurgerBuilder) loadBurgerBuilderSheet().catch(() => {});
       if (canUsePizzaBuilder) loadPizzaBuilderSheet().catch(() => {});
+      if (canUseTrayBuilder) loadTrayBuilderSheet().catch(() => {});
     }, 1500);
     return () => clearTimeout(t);
-  }, [canUseBurgerBuilder, canUsePizzaBuilder]);
+  }, [canUseBurgerBuilder, canUsePizzaBuilder, canUseTrayBuilder]);
 
   useEffect(() => () => simpleGpsCancelRef.current?.(), []);
 
@@ -325,7 +335,10 @@ export function CustomerStorefront({
       }
     }
 
-    if ((initialPizzaOpen || (initialBuilderOpen && !canUseBurgerBuilder)) && canUsePizzaBuilder) {
+    if ((initialTrayOpen || (initialBuilderOpen && !canUseBurgerBuilder && !canUsePizzaBuilder)) && canUseTrayBuilder) {
+      setEditingTrayEntry(null);
+      setTrayBuilderOpen(true);
+    } else if ((initialPizzaOpen || (initialBuilderOpen && !canUseBurgerBuilder)) && canUsePizzaBuilder) {
       setEditingPizzaEntry(null);
       setPizzaBuilderOpen(true);
     } else if (initialBuilderOpen && canUseBurgerBuilder) {
@@ -335,7 +348,7 @@ export function CustomerStorefront({
       const target = menu.find((m) => m.id === initialOfferId && m.available);
       if (target) openCustomizeSheet(target);
     }
-  }, [menu, initialCheckoutOpen, initialOfferId, initialBuilderOpen, initialPizzaOpen, canUseBurgerBuilder, canUsePizzaBuilder, cart.length, tenantSlug]);
+  }, [menu, initialCheckoutOpen, initialOfferId, initialBuilderOpen, initialPizzaOpen, initialTrayOpen, canUseBurgerBuilder, canUsePizzaBuilder, canUseTrayBuilder, cart.length, tenantSlug]);
 
   // Debounced Phone Loyalty Check (supports Arabic-Indic & Persian digits seamlessly)
   useEffect(() => {
@@ -495,6 +508,24 @@ export function CustomerStorefront({
               nameAr: ev.titleAr,
               price: ev.unitPrice,
               available: Boolean(features.pizzaBuilder && pizzaBuilder?.enabled),
+            },
+            chosenModifiers: ev.modifiers,
+            chosenAddons: ev.addons,
+            removals: [],
+            unitTotal: ev.unitPrice,
+            lineTotal: ev.unitPrice * entry.quantity,
+          };
+        }
+        if (entry.isCustomTray || entry.itemId === '__custom_tray__') {
+          const ev = evaluateCustomTrayClient(entry.customTray, trayBuilder);
+          return {
+            ...entry,
+            isCustomTray: true,
+            item: {
+              id: '__custom_tray__',
+              nameAr: ev.titleAr,
+              price: ev.unitPrice,
+              available: Boolean(features.trayBuilder && trayBuilder?.enabled),
             },
             chosenModifiers: ev.modifiers,
             chosenAddons: ev.addons,
@@ -781,6 +812,54 @@ export function CustomerStorefront({
     toast.success(replaceKey ? `تم تحديث ${ev.titleAr} 🍕` : `تمت إضافة ${ev.titleAr} للسلة 🔥`);
   }
 
+  function addCustomTrayToCart(customSpec, qty = 1, replaceKey = null) {
+    if (!canUseTrayBuilder || isSuspendedOrExpired) return;
+    const ev = evaluateCustomTrayClient(customSpec, trayBuilder);
+    if (!ev.valid) return;
+    const key = serializeCustomTrayKey(customSpec);
+    setCart((prev) => {
+      const base = replaceKey ? prev.filter((p) => p.key !== replaceKey) : prev;
+      const existing = base.find((p) => p.key === key);
+      if (existing) {
+        return base.map((p) => (p.key === key ? { ...p, quantity: p.quantity + qty } : p));
+      }
+      return [
+        ...base,
+        {
+          key,
+          itemId: '__custom_tray__',
+          isCustomTray: true,
+          customTray: customSpec,
+          modifierSelections: {},
+          addonIds: [],
+          removals: [],
+          quantity: qty,
+        },
+      ];
+    });
+    if (!replaceKey) {
+      trackAddToCart({ id: '__custom_tray__', nameAr: ev.titleAr, price: ev.unitPrice }, qty, ev.unitPrice);
+    }
+    toast.success(replaceKey ? `تم تحديث ${ev.titleAr} 🍗` : `تمت إضافة ${ev.titleAr} للسلة 🔥`);
+  }
+
+  async function handleCustomerCancelOrder() {
+    if (!trackedOrder?.code || trackedOrder.status !== 'new' || cancellingOrder) return;
+    setCancellingOrder(true);
+    try {
+      const res = await apiRequest(`/api/s/${tenantSlug}/orders/${encodeURIComponent(trackedOrder.code)}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ customerPhone: trackedOrder.customerPhone || customerPhone || '' }),
+      });
+      if (res?.order) onOrderCreated(res.order);
+      toast.success('تم إلغاء الطلب مجاناً قبل بدء التحضير');
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setCancellingOrder(false);
+    }
+  }
+
   function adjustPlainItem(item, delta) {
     const plainKey = `${item.id}::::::`;
     setCart((prev) => {
@@ -972,6 +1051,7 @@ export function CustomerStorefront({
             removals: c.removals || [],
             ...(c.isCustomBurger ? { customBurger: c.customBurger } : {}),
             ...(c.isCustomPizza ? { customPizza: c.customPizza } : {}),
+            ...(c.isCustomTray ? { customTray: c.customTray } : {}),
           })),
         }),
       });
@@ -1073,12 +1153,16 @@ export function CustomerStorefront({
         : 'border-[#E7E4DE] bg-white text-[#625E58]'
     );
 
-  // High-Impact Interactive Dish Builder Promo Banner (Burger &/or Pizza Across All 4 Themes!)
+  // High-Impact Interactive Dish Builder Promo Banner (Burger, Pizza & Crispy/Rizo Tray Across All 4 Themes!)
   const render3DBurgerBuilderBanner = () => {
-    if ((!canUseBurgerBuilder && !canUsePizzaBuilder) || isSuspendedOrExpired) return null;
+    if ((!canUseBurgerBuilder && !canUsePizzaBuilder && !canUseTrayBuilder) || isSuspendedOrExpired) return null;
     const minPizzaPrice = Math.min(
       ...((pizzaBuilder?.sizes || []).filter((s) => s.available !== false).map((s) => Number(s.basePrice || 8000))),
       8000
+    );
+    const minTrayPrice = Math.min(
+      ...((trayBuilder?.chickenItems || []).filter((x) => x.available !== false).map((x) => Number(x.price || 5000))),
+      5000
     );
     return (
       <div className="mb-5 space-y-2.5">
@@ -1168,6 +1252,52 @@ export function CustomerStorefront({
               />
               <span className="absolute -bottom-1.5 rounded-full bg-[#FFB020] px-2 py-0.5 text-[9px] font-black text-[#1D0B09] shadow-sm">
                 نص بنص
+              </span>
+            </div>
+          </button>
+        )}
+
+        {canUseTrayBuilder && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingTrayEntry(null);
+              setTrayBuilderOpen(true);
+            }}
+            className={cn(
+              'group relative flex w-full items-center justify-between gap-3 overflow-hidden rounded-[26px] border p-4 text-right shadow-lg transition-transform active:scale-[0.99]',
+              isTwoGuys
+                ? 'border-[var(--stage-cta-bg,#FFB020)]/45 bg-gradient-to-l from-[var(--stage-card,#22503F)] via-[var(--stage-deep,#10291F)] to-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)]'
+                : 'border-[#141413]/15 bg-gradient-to-l from-[#4A0810] via-[#A91220] to-[#D41B2C] text-white'
+            )}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="inline-flex items-center gap-1 rounded-full bg-[#FFD166] px-2.5 py-0.5 text-[10px] font-black text-[#26090C]">
+                <Sparkle size={11} weight="fill" />
+                <span>جديد · صمّم صينيتك بيدك 🍗🍚</span>
+              </div>
+              <h3 className="mt-1.5 m-0 text-[16px] font-black leading-snug text-white">
+                {trayBuilder?.titleAr || 'صمّم صينية الكرسبي والريزو'}
+              </h3>
+              <p className="mt-0.5 m-0 text-[11.5px] leading-relaxed text-white/85">
+                {trayBuilder?.subtitleAr ||
+                  'اختار البروستد والريزو ونكهة كل قطعة والفنجر المحمّل وشوف صينيتك تتعبّى قدّامك!'}
+              </p>
+              <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-extrabold text-[#FFD166] ring-1 ring-white/15">
+                <span>ابتداءً من {formatIQD(minTrayPrice)}</span>
+                <span>·</span>
+                <span>عبّي صينيتك الآن ←</span>
+              </div>
+            </div>
+
+            <div className="relative grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-[#FFF7EE] ring-1 ring-white/25">
+              <img
+                src="/images/tray/rizo-classic.webp"
+                alt="صمّم صينية الكرسبي والريزو"
+                className="h-17 w-17 object-contain drop-shadow-[0_6px_8px_rgba(38,18,8,0.28)] transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-3"
+              />
+              <span className="absolute -bottom-1.5 rounded-full bg-[#FFD166] px-2 py-0.5 text-[9px] font-black text-[#26090C] shadow-sm">
+                كنتاكي وريزو
               </span>
             </div>
           </button>
@@ -3717,6 +3847,21 @@ export function CustomerStorefront({
                         <PencilSimple size={12} weight="bold" />
                         <span>تعديل التصميم</span>
                       </button>
+                    ) : entry.isCustomTray ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTrayEntry(entry);
+                          setTrayBuilderOpen(true);
+                        }}
+                        className={cn(
+                          'inline-flex items-center gap-1 text-[11px] font-bold underline underline-offset-2 opacity-85 hover:opacity-100',
+                          isTwoGuys ? 'text-[#FFB020]' : 'text-[#D41B2C]'
+                        )}
+                      >
+                        <PencilSimple size={12} weight="bold" />
+                        <span>تعديل الصينية</span>
+                      </button>
                     ) : entry.item.available &&
                       (getModifierGroupsForItem(entry.item).length > 0 ||
                         getAddonsForItem(entry.item).length > 0 ||
@@ -4455,6 +4600,29 @@ export function CustomerStorefront({
                 </a>
               )}
 
+            {trackedOrder?.status === 'new' && (
+              <div
+                className={cn(
+                  'flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs',
+                  isTwoGuys
+                    ? 'border-[#F6EFE4]/15 bg-[#10291F] text-[#F6EFE4]/85'
+                    : 'border-[#F3D2D5] bg-[#FFF5F5] text-[#6E4A4D]'
+                )}
+              >
+                <span className="font-semibold leading-snug">
+                  إلغاء مجاني متاح فقط قبل ما يبدأ المطبخ بالتحضير
+                </span>
+                <button
+                  type="button"
+                  disabled={cancellingOrder}
+                  onClick={handleCustomerCancelOrder}
+                  className="shrink-0 rounded-lg bg-[#D41B2C]/12 px-2.5 py-1.5 text-[11px] font-extrabold text-[#B81624] hover:bg-[#D41B2C]/20 disabled:opacity-50"
+                >
+                  {cancellingOrder ? 'جاري الإلغاء...' : 'إلغاء الطلب'}
+                </button>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-2.5">
               <a
                 href={toWhatsappLink(
@@ -4555,6 +4723,29 @@ export function CustomerStorefront({
             onConfirm={(spec, qty) => {
               addCustomPizzaToCart(spec, qty, editingPizzaEntry?.key || null);
               setEditingPizzaEntry(null);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* ==================== LAZY INTERACTIVE CRISPY & RIZO TRAY BUILDER ==================== */}
+      {canUseTrayBuilder && trayBuilderOpen && (
+        <Suspense fallback={null}>
+          <TrayBuilderSheet
+            open={trayBuilderOpen}
+            onOpenChange={(nextOpen) => {
+              setTrayBuilderOpen(nextOpen);
+              if (!nextOpen) setEditingTrayEntry(null);
+            }}
+            trayConfig={trayBuilder}
+            storeInfo={storeInfo}
+            styleVars={stageStyleVars}
+            initialSpec={editingTrayEntry?.customTray || null}
+            initialQty={editingTrayEntry?.quantity || 1}
+            isEditing={Boolean(editingTrayEntry)}
+            onConfirm={(spec, qty) => {
+              addCustomTrayToCart(spec, qty, editingTrayEntry?.key || null);
+              setEditingTrayEntry(null);
             }}
           />
         </Suspense>

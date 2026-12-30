@@ -248,6 +248,7 @@ export function AdminDashboard({
   settings,
   burgerBuilder = null,
   pizzaBuilder = null,
+  trayBuilder = null,
   categories = [],
   menu = [],
   orders = [],
@@ -374,6 +375,14 @@ export function AdminDashboard({
   useEffect(() => {
     if (pizzaBuilder) setPizzaDraft(pizzaBuilder);
   }, [pizzaBuilder]);
+
+  const [trayDraft, setTrayDraft] = useState(trayBuilder);
+  const [savingTrayBuilder, setSavingTrayBuilder] = useState(false);
+  const [trayExpanded, setTrayExpanded] = useState(false);
+
+  useEffect(() => {
+    if (trayBuilder) setTrayDraft(trayBuilder);
+  }, [trayBuilder]);
 
   useEffect(() => {
     setBrandDraft(storeInfo);
@@ -1011,6 +1020,24 @@ export function AdminDashboard({
       toast.error(err.message);
     } finally {
       setSavingPizzaBuilder(false);
+    }
+  }
+
+  async function saveTrayBuilderConfig(nextDraft = trayDraft) {
+    if (!nextDraft) return;
+    setSavingTrayBuilder(true);
+    try {
+      const res = await apiRequest(`/api/s/${tenantSlug}/tray-builder`, {
+        method: 'PATCH',
+        body: JSON.stringify(nextDraft),
+      });
+      if (res.trayBuilder) setTrayDraft(res.trayBuilder);
+      await onSyncNow?.();
+      toast.success('تم حفظ إعدادات «صمّم صينية الكرسبي والريزو» بنجاح');
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setSavingTrayBuilder(false);
     }
   }
 
@@ -2179,6 +2206,127 @@ export function AdminDashboard({
                       className="w-full"
                     >
                       {savingPizzaBuilder ? 'جاري الحفظ...' : 'حفظ إعدادات اصنع بيتزتك'}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Interactive Crispy Chicken & Iraqi Rizo Tray Builder Admin Control */}
+            {features.trayBuilder && trayDraft && (
+              <div className="rounded-2xl border border-[#E7E4DE] bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-sm font-extrabold text-[#141413]">
+                      <span>🍗 صمّم صينية الكرسبي والريزو</span>
+                      <span className="rounded-full bg-[#FEF2F2] px-2 py-0.5 text-[10px] font-extrabold text-[#C8102E]">
+                        تفاعلي
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[#625E58]">
+                      تحكّم بأسعار البروستد والتندرز والريزو والفنجر وخصم كومبو الصينية بلمسة واحدة
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <Switch
+                      checked={trayDraft.enabled === true}
+                      onCheckedChange={(checked) => {
+                        const next = { ...trayDraft, enabled: checked };
+                        setTrayDraft(next);
+                        saveTrayBuilderConfig(next);
+                      }}
+                      aria-label="تفعيل صمّم صينية الكرسبي والريزو"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setTrayExpanded((v) => !v)}
+                    >
+                      {trayExpanded ? 'إخفاء التفاصيل' : 'تعديل الأسعار والأصناف'}
+                    </Button>
+                  </div>
+                </div>
+
+                {trayExpanded && (
+                  <div className="mt-4 space-y-3 border-t border-[#ECEAE4] pt-3">
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[#ECEAE4] bg-[#FAF9F7] px-3 py-2">
+                      <span className="text-[11.5px] font-bold text-[#141413]">
+                        خصم كومبو الصينية التلقائي (دجاج/ريزو + فنجر + مشروب)
+                      </span>
+                      <input
+                        type="number"
+                        step={250}
+                        value={trayDraft.comboDiscount ?? 1000}
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          setTrayDraft((prev) => ({ ...prev, comboDiscount: val }));
+                        }}
+                        className="ltr-num h-8 w-20 rounded-lg border border-[#E7E4DE] bg-white px-2 font-mono text-xs font-bold outline-none"
+                      />
+                    </div>
+
+                    {[
+                      { key: 'chickenItems', label: 'الدجاج المقرمش والساندويتش' },
+                      { key: 'rizoItems', label: 'أطباق الريزو العراقي' },
+                      { key: 'friesItems', label: 'الفنجر' },
+                      { key: 'sides', label: 'المقبلات' },
+                    ].map((grp) => (
+                      <div key={grp.key} className="space-y-1.5">
+                        <div className="text-[11px] font-extrabold text-[#625E58]">{grp.label}</div>
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {(trayDraft[grp.key] || []).map((opt) => (
+                            <div
+                              key={opt.id}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-[#ECEAE4] bg-[#FAF9F7] px-2.5 py-1.5"
+                            >
+                              <span className="truncate text-[11.5px] font-bold text-[#141413]">
+                                {opt.nameAr}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  step={250}
+                                  value={opt.price}
+                                  onChange={(e) => {
+                                    const nextPrice = Math.max(0, Number(e.target.value) || 0);
+                                    setTrayDraft((prev) => ({
+                                      ...prev,
+                                      [grp.key]: (prev[grp.key] || []).map((x) =>
+                                        x.id === opt.id ? { ...x, price: nextPrice } : x
+                                      ),
+                                    }));
+                                  }}
+                                  className="ltr-num h-7 w-16 rounded-lg border border-[#E7E4DE] bg-white px-1.5 font-mono text-[11px] font-bold outline-none"
+                                />
+                                <Switch
+                                  checked={opt.available !== false}
+                                  onCheckedChange={(val) =>
+                                    setTrayDraft((prev) => ({
+                                      ...prev,
+                                      [grp.key]: (prev[grp.key] || []).map((x) =>
+                                        x.id === opt.id ? { ...x, available: val } : x
+                                      ),
+                                    }))
+                                  }
+                                  aria-label={`توفر ${opt.nameAr}`}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+
+                    <Button
+                      type="button"
+                      variant="brand"
+                      size="sm"
+                      disabled={savingTrayBuilder}
+                      onClick={() => saveTrayBuilderConfig(trayDraft)}
+                      className="w-full"
+                    >
+                      {savingTrayBuilder ? 'جاري الحفظ...' : 'حفظ إعدادات صينية الكرسبي والريزو'}
                     </Button>
                   </div>
                 )}
@@ -3660,7 +3808,7 @@ export function AdminDashboard({
                 <span>نسخ رابط بايو الإنستغرام</span>
               </button>
 
-              {features.burgerBuilder && (
+              {features.burgerBuilder && builderDraft?.enabled && (
                 <button
                   type="button"
                   onClick={() => {
@@ -3672,6 +3820,21 @@ export function AdminDashboard({
                 >
                   <Sparkle size={15} weight="fill" />
                   <span>نسخ رابط إعلان «اصنع برجرك بنفسك» (?builder=1)</span>
+                </button>
+              )}
+
+              {features.trayBuilder && trayDraft?.enabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const trayLink = `${publicMenuUrl}?tray=1&utm_source=ig&utm_medium=paid`;
+                    navigator.clipboard?.writeText(trayLink);
+                    toast.success('تم نسخ رابط إعلان «صمّم صينية الكرسبي والريزو» (?tray=1)');
+                  }}
+                  className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#F6C8CF] bg-[#FEF2F2] text-xs font-extrabold text-[#C8102E]"
+                >
+                  <Sparkle size={15} weight="fill" />
+                  <span>نسخ رابط إعلان «صمّم صينية الكرسبي والريزو» (?tray=1)</span>
                 </button>
               )}
 

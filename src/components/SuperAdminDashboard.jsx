@@ -1604,7 +1604,7 @@ export function SuperAdminDashboard({ onGoLanding, onOpenTenantStore, onOpenTena
                         </a>
                       )}
 
-                      {isOwner && t.slug !== 'jamr' && t.slug !== 'forno' && (
+                      {isOwner && t.slug !== 'jamr' && t.slug !== 'forno' && t.slug !== 'crispy' && (
                         <button
                           type="button"
                           onClick={() => handleDeleteTenant(t.slug, t.nameAr)}

@@ -94,8 +94,8 @@ export function computePlatformFinancials({ tenants = [], superState, platform }
     if (life.lifecycleState === 'grace_period') graceTenants += 1;
     if (life.lifecycleState === 'expiring_soon') expiringSoonTenants += 1;
 
-    // Exclude trial accounts & flagship showcase demos ('jamr', 'forno') from recurring MRR/ARR
-    if (t.isTrial || t.slug === 'jamr' || t.slug === 'forno' || life.ordersBlocked) continue;
+    // Exclude trial accounts & flagship showcase demos ('jamr', 'forno', 'crispy') from recurring MRR/ARR
+    if (t.isTrial || t.slug === 'jamr' || t.slug === 'forno' || t.slug === 'crispy' || life.ordersBlocked) continue;
     paidActiveTenants += 1;
     if (t.plan === 'signature' || t.billingCycle === 'lifetime') continue;
 
@@ -316,7 +316,12 @@ export function computeTenantIntelligence({ meta, data, orders = [], platform = 
     let hasCustomBurger = false;
     for (const item of o.items || []) {
       if (item.itemId === 'pager-ticket') continue;
-      if (item.itemId === '__custom_burger__' || item.isCustomBurger) {
+      if (
+        item.itemId === '__custom_burger__' ||
+        item.itemId === '__custom_pizza__' ||
+        item.itemId === '__custom_tray__' ||
+        item.isCustomBurger
+      ) {
         hasCustomBurger = true;
       }
       const dKey = item.itemId || item.nameAr;

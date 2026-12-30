@@ -4,6 +4,7 @@ import {
   DEFAULT_DISTANCE_TIERS,
   DEFAULT_MODIFIER_GROUPS,
   DEFAULT_PIZZA_BUILDER_CONFIG,
+  DEFAULT_TRAY_BUILDER_CONFIG,
   INITIAL_PLATFORM_CONFIG,
   INITIAL_STORE,
   PLAN_CATALOG,
@@ -209,6 +210,7 @@ export const OVERRIDABLE_BOOLEAN_FEATURES = [
   'advancedModifiers',
   'burgerBuilder',
   'pizzaBuilder',
+  'trayBuilder',
   'promoCodes',
   'loyalty',
   'qrPager',
@@ -785,6 +787,269 @@ export function evaluateCustomPizza(spec, pizzaConfig) {
   };
 }
 
+export function normalizeTrayBuilderConfig(raw) {
+  const def = structuredClone(DEFAULT_TRAY_BUILDER_CONFIG);
+  if (!raw || typeof raw !== 'object') return def;
+
+  const mergeList = (defaults, incoming) => {
+    if (!Array.isArray(incoming) || !incoming.length) return defaults;
+    const byId = new Map(incoming.map((x) => [x?.id, x]));
+    return defaults.map((d) => {
+      const m = byId.get(d.id);
+      if (!m) return d;
+      return {
+        ...d,
+        nameAr: typeof m.nameAr === 'string' && m.nameAr.trim() ? m.nameAr.trim() : d.nameAr,
+        price:
+          m.price !== undefined && Number.isFinite(Number(m.price))
+            ? Math.max(0, Math.min(50000, Math.round(Number(m.price))))
+            : d.price,
+        calories:
+          m.calories !== undefined && Number.isFinite(Number(m.calories))
+            ? Math.max(0, Math.round(Number(m.calories)))
+            : d.calories,
+        available: m.available !== false,
+      };
+    });
+  };
+
+  return {
+    enabled: raw.enabled === true,
+    titleAr: typeof raw.titleAr === 'string' && raw.titleAr.trim() ? raw.titleAr.trim() : def.titleAr,
+    subtitleAr:
+      typeof raw.subtitleAr === 'string' && raw.subtitleAr.trim() ? raw.subtitleAr.trim() : def.subtitleAr,
+    maxMains: Math.max(1, Math.min(12, Math.round(Number(raw.maxMains ?? def.maxMains)))),
+    maxRizos: Math.max(1, Math.min(8, Math.round(Number(raw.maxRizos ?? def.maxRizos)))),
+    maxFries: Math.max(1, Math.min(8, Math.round(Number(raw.maxFries ?? def.maxFries)))),
+    maxSides: Math.max(1, Math.min(10, Math.round(Number(raw.maxSides ?? def.maxSides)))),
+    maxDips: Math.max(1, Math.min(12, Math.round(Number(raw.maxDips ?? def.maxDips)))),
+    maxDrinks: Math.max(1, Math.min(10, Math.round(Number(raw.maxDrinks ?? def.maxDrinks)))),
+    comboDiscount: Math.max(0, Math.min(10000, Math.round(Number(raw.comboDiscount ?? def.comboDiscount)))),
+    chickenItems: mergeList(def.chickenItems, raw.chickenItems),
+    flavors: mergeList(def.flavors, raw.flavors),
+    heatLevels: mergeList(def.heatLevels, raw.heatLevels),
+    rizoItems: mergeList(def.rizoItems, raw.rizoItems),
+    friesItems: mergeList(def.friesItems, raw.friesItems),
+    loadedToppings: mergeList(def.loadedToppings, raw.loadedToppings),
+    sides: mergeList(def.sides, raw.sides),
+    dips: mergeList(def.dips, raw.dips),
+    drinks: mergeList(def.drinks, raw.drinks),
+    presets: Array.isArray(raw.presets) && raw.presets.length ? raw.presets : def.presets,
+  };
+}
+
+export function evaluateCustomTray(spec, trayConfig) {
+  const cfg = normalizeTrayBuilderConfig(trayConfig);
+  if (!cfg.enabled) {
+    return { valid: false, error: 'ميزة «صمّم صينية الكرسبي والريزو» غير مفعّلة حالياً' };
+  }
+  if (!spec || typeof spec !== 'object') {
+    return { valid: false, error: 'بيانات الصينية المخصّصة غير مكتملة' };
+  }
+
+  let subtotal = 0;
+  let totalCalories = 0;
+  let itemCount = 0;
+  const modifiers = [];
+  const addons = [];
+
+  // 1. Chicken & Sandwiches batches
+  const rawChicken = Array.isArray(spec.chickenBatches) ? spec.chickenBatches : [];
+  if (rawChicken.length > cfg.maxMains) {
+    return { valid: false, error: `الحد الأقصى لوجبات الدجاج بالصينية هو ${cfg.maxMains}` };
+  }
+  let chickenCount = 0;
+  for (const batch of rawChicken) {
+    const opt = cfg.chickenItems.find((x) => x.id === batch?.itemId);
+    if (!opt || opt.available === false) {
+      return { valid: false, error: `الصنف "${opt?.nameAr || batch?.itemId}" غير متوفر حالياً` };
+    }
+    chickenCount += 1;
+    itemCount += 1;
+    let price = Number(opt.price || 0);
+    let cals = Number(opt.calories || 0);
+    const notes = [];
+    if (opt.hasFlavor !== false) {
+      const flv = cfg.flavors.find((f) => f.id === batch?.flavorId && f.available !== false);
+      if (flv && flv.id !== 'classic') {
+        price += Number(flv.price || 0);
+        cals += Number(flv.calories || 0);
+        notes.push(flv.shortAr || flv.nameAr);
+      }
+      const heat = cfg.heatLevels.find((h) => h.id === batch?.heatId && h.available !== false);
+      if (heat && heat.id !== 'mild') {
+        price += Number(heat.price || 0);
+        notes.push(heat.shortAr || heat.nameAr);
+      }
+    }
+    subtotal += price;
+    totalCalories += cals;
+    modifiers.push({
+      groupId: 'tray-chicken',
+      optionId: `${opt.id}:${batch?.flavorId || 'classic'}:${batch?.heatId || 'mild'}`,
+      nameAr: notes.length ? `${opt.nameAr} (${notes.join(' · ')})` : opt.nameAr,
+      price,
+    });
+  }
+
+  // 2. Iraqi Rizo bowls
+  const rawRizos = Array.isArray(spec.rizoBatches) ? spec.rizoBatches : [];
+  if (rawRizos.length > cfg.maxRizos) {
+    return { valid: false, error: `الحد الأقصى لأطباق الريزو هو ${cfg.maxRizos}` };
+  }
+  let rizoCount = 0;
+  for (const batch of rawRizos) {
+    const opt = cfg.rizoItems.find((x) => x.id === batch?.itemId);
+    if (!opt || opt.available === false) {
+      return { valid: false, error: `طبق الريزو "${opt?.nameAr || batch?.itemId}" غير متوفر حالياً` };
+    }
+    rizoCount += 1;
+    itemCount += 1;
+    const price = Number(opt.price || 0);
+    subtotal += price;
+    totalCalories += Number(opt.calories || 0);
+    modifiers.push({
+      groupId: 'tray-rizo',
+      optionId: opt.id,
+      nameAr: opt.nameAr,
+      price,
+    });
+  }
+
+  if (chickenCount + rizoCount < 1) {
+    return { valid: false, error: 'يرجى اختيار قطعة دجاج أو طبق ريزو واحد على الأقل لبناء صينيتك' };
+  }
+
+  // 3. Fries & Loaded toppings
+  const rawFries = Array.isArray(spec.friesBatches) ? spec.friesBatches : [];
+  if (rawFries.length > cfg.maxFries) {
+    return { valid: false, error: `الحد الأقصى للفنجر بالصينية هو ${cfg.maxFries}` };
+  }
+  let friesCount = 0;
+  for (const batch of rawFries) {
+    const opt = cfg.friesItems.find((x) => x.id === batch?.itemId);
+    if (!opt || opt.available === false) {
+      return { valid: false, error: `الفنجر "${opt?.nameAr || batch?.itemId}" غير متوفر حالياً` };
+    }
+    friesCount += 1;
+    itemCount += 1;
+    let price = Number(opt.price || 0);
+    let cals = Number(opt.calories || 0);
+    const loadedNames = [];
+    const tops = Array.isArray(batch?.toppings) ? [...new Set(batch.toppings)] : [];
+    for (const tid of tops) {
+      const topOpt = cfg.loadedToppings.find((t) => t.id === tid);
+      if (!topOpt || topOpt.available === false) {
+        return { valid: false, error: `إضافة الفنجر "${topOpt?.nameAr || tid}" غير متوفرة حالياً` };
+      }
+      price += Number(topOpt.price || 0);
+      cals += Number(topOpt.calories || 0);
+      loadedNames.push(topOpt.shortAr || topOpt.nameAr);
+    }
+    subtotal += price;
+    totalCalories += cals;
+    addons.push({
+      id: `fries:${opt.id}`,
+      nameAr: loadedNames.length ? `${opt.nameAr} + ${loadedNames.join(' و')}` : opt.nameAr,
+      price,
+    });
+  }
+
+  // 4. Sides
+  let sidesCount = 0;
+  for (const [sid, raw] of Object.entries(spec.sides && typeof spec.sides === 'object' ? spec.sides : {})) {
+    const count = Math.max(0, Math.round(Number(raw) || 0));
+    if (!count) continue;
+    const opt = cfg.sides.find((s) => s.id === sid);
+    if (!opt || opt.available === false) {
+      return { valid: false, error: `المقبل "${opt?.nameAr || sid}" غير متوفر حالياً` };
+    }
+    sidesCount += count;
+    itemCount += count;
+    const price = Number(opt.price || 0) * count;
+    subtotal += price;
+    totalCalories += Number(opt.calories || 0) * count;
+    addons.push({ id: `side:${opt.id}`, nameAr: count > 1 ? `${count}× ${opt.nameAr}` : opt.nameAr, price });
+  }
+  if (sidesCount > cfg.maxSides) {
+    return { valid: false, error: `الحد الأقصى للمقبلات هو ${cfg.maxSides}` };
+  }
+
+  // 5. Dips
+  let dipsCount = 0;
+  for (const [did, raw] of Object.entries(spec.dips && typeof spec.dips === 'object' ? spec.dips : {})) {
+    const count = Math.max(0, Math.round(Number(raw) || 0));
+    if (!count) continue;
+    const opt = cfg.dips.find((d) => d.id === did);
+    if (!opt || opt.available === false) {
+      return { valid: false, error: `الصوص "${opt?.nameAr || did}" غير متوفر حالياً` };
+    }
+    dipsCount += count;
+    itemCount += count;
+    const price = Number(opt.price || 0) * count;
+    subtotal += price;
+    totalCalories += Number(opt.calories || 0) * count;
+    addons.push({ id: `dip:${opt.id}`, nameAr: count > 1 ? `${count}× صوص ${opt.nameAr}` : `صوص ${opt.nameAr}`, price });
+  }
+  if (dipsCount > cfg.maxDips) {
+    return { valid: false, error: `الحد الأقصى للصوصات هو ${cfg.maxDips}` };
+  }
+
+  // 6. Drinks
+  let drinksCount = 0;
+  for (const [kid, raw] of Object.entries(spec.drinks && typeof spec.drinks === 'object' ? spec.drinks : {})) {
+    const count = Math.max(0, Math.round(Number(raw) || 0));
+    if (!count) continue;
+    const opt = cfg.drinks.find((d) => d.id === kid);
+    if (!opt || opt.available === false) {
+      return { valid: false, error: `المشروب "${opt?.nameAr || kid}" غير متوفر حالياً` };
+    }
+    drinksCount += count;
+    itemCount += count;
+    const price = Number(opt.price || 0) * count;
+    subtotal += price;
+    totalCalories += Number(opt.calories || 0) * count;
+    addons.push({ id: `drink:${opt.id}`, nameAr: count > 1 ? `${count}× ${opt.nameAr}` : opt.nameAr, price });
+  }
+  if (drinksCount > cfg.maxDrinks) {
+    return { valid: false, error: `الحد الأقصى للمشروبات هو ${cfg.maxDrinks}` };
+  }
+
+  const comboDiscountApplied =
+    cfg.comboDiscount > 0 && chickenCount + rizoCount >= 1 && friesCount >= 1 && drinksCount >= 1
+      ? Math.min(subtotal, cfg.comboDiscount)
+      : 0;
+  const unitPrice = Math.max(0, subtotal - comboDiscountApplied);
+  if (comboDiscountApplied > 0) {
+    modifiers.push({
+      groupId: 'tray-combo',
+      optionId: 'combo-savings',
+      nameAr: `خصم كومبو الصينية (-${comboDiscountApplied.toLocaleString('en-US')} د.ع)`,
+      price: -comboDiscountApplied,
+    });
+  }
+
+  const customName = String(spec.customName || '')
+    .replace(/[<>]/g, '')
+    .trim()
+    .slice(0, 28);
+  const titleAr = customName
+    ? `صينية كرسبي مخصّصة («${customName}»)`
+    : 'صينية كرسبي وريزو (صمّم صينيتك)';
+
+  return {
+    valid: true,
+    unitPrice,
+    comboDiscountApplied,
+    totalCalories,
+    itemCount,
+    customName,
+    titleAr,
+    modifiers,
+    addons,
+  };
+}
+
 export function normalizePlatformConfig(cfg) {
   return {
     ...INITIAL_PLATFORM_CONFIG,
@@ -858,6 +1123,7 @@ export function normalizeTenantData(data) {
     : structuredClone(INITIAL_STORE.promoCodes);
   const burgerBuilder = normalizeBurgerBuilderConfig(base.burgerBuilder);
   const pizzaBuilder = normalizePizzaBuilderConfig(base.pizzaBuilder);
+  const trayBuilder = normalizeTrayBuilderConfig(base.trayBuilder);
 
   return {
     storeInfo,
@@ -868,6 +1134,7 @@ export function normalizeTenantData(data) {
     modifierGroups,
     burgerBuilder,
     pizzaBuilder,
+    trayBuilder,
     addons,
     menu,
     nextOrderSeq: Number(base.nextOrderSeq) || 101,
@@ -1300,6 +1567,9 @@ export function sanitizeBootstrapPayload({ tenantMeta, tenantData, platform }) {
     pizzaBuilder: features.pizzaBuilder
       ? tenantData.pizzaBuilder
       : { ...(tenantData.pizzaBuilder || DEFAULT_PIZZA_BUILDER_CONFIG), enabled: false },
+    trayBuilder: features.trayBuilder
+      ? tenantData.trayBuilder
+      : { ...(tenantData.trayBuilder || DEFAULT_TRAY_BUILDER_CONFIG), enabled: false },
     addons: tenantData.addons,
     menu: tenantData.menu,
     baghdadAreas: BAGHDAD_NEIGHBORHOODS,
