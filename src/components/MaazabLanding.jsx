@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BellRinging,
+  Car,
   CheckCircle,
+  Coffee,
   Crown,
   DeviceMobile,
   DeviceTabletSpeaker,
@@ -11,15 +13,134 @@ import {
   Lightning,
   MapTrifold,
   Megaphone,
-  Printer,
-  QrCode,
   ShieldCheck,
   Sparkle,
   Storefront,
   WhatsappLogo,
+  X,
 } from '@phosphor-icons/react';
+import { toast } from 'sonner';
 import { cn } from '../lib/cn';
-import { formatIQD, toWhatsappLink } from '../lib/api';
+import { apiRequest, formatIQD, toWhatsappLink } from '../lib/api';
+import { PizzaPhotoStage } from './PizzaPhotoStage';
+import { BurgerPhotoStack } from './BurgerPhotoStack';
+import { evaluateCustomPizzaClient } from '../lib/pizzaBuilder';
+import { evaluateCustomBurgerClient } from '../lib/burgerBuilder';
+
+const VALID_LANDING_DISHES = ['pizza', 'burger', 'shawarma', 'cafe'];
+
+const HERO_PIZZA_MINI_CFG = {
+  maxToppings: 8,
+  extraCheesePrice: 1500,
+  extraCheeseCalories: 160,
+  comboPrice: 2500,
+  sizes: [
+    { id: 'small', code: 'S', shortAr: 'صغير S', nameAr: 'صغير S', basePrice: 8000, toppingMultiplier: 0.8, calories: 540, available: true },
+    { id: 'medium', code: 'M', shortAr: 'وسط M', nameAr: 'وسط M', basePrice: 11000, toppingMultiplier: 1, calories: 760, available: true },
+    { id: 'large', code: 'L', shortAr: 'كبير L', nameAr: 'كبير L', basePrice: 14000, toppingMultiplier: 1.25, calories: 1020, available: true },
+  ],
+  crusts: [
+    { id: 'neapolitan', nameAr: 'نابوليتانا عالحطب', price: 0, calories: 0, available: true },
+    { id: 'stuffed', nameAr: 'أطراف محشية جبن', price: 2000, calories: 190, available: true },
+  ],
+  baseSauces: [
+    { id: 'marinara', nameAr: 'طماطم سان مارزانو', price: 0, calories: 45, available: true },
+  ],
+  toppings: [
+    { id: 'pepperoni', nameAr: 'بيبروني', price: 2000, calories: 145, available: true },
+    { id: 'chicken-bbq', nameAr: 'دجاج مشوي', price: 2500, calories: 165, available: true },
+    { id: 'mushroom', nameAr: 'فطر', price: 1250, calories: 35, available: true },
+    { id: 'olives', nameAr: 'زيتون', price: 1000, calories: 45, available: true },
+    { id: 'basil', nameAr: 'ريحان', price: 500, calories: 5, available: true },
+  ],
+  drizzles: [
+    { id: 'hot-honey', nameAr: 'عسل حار', price: 1000, calories: 85, color: '#E58E1A', available: true },
+    { id: 'ranch-swirl', nameAr: 'رانش', price: 750, calories: 95, color: '#F6F4EC', available: true },
+  ],
+};
+
+const HERO_BURGER_MINI_CFG = {
+  basePrice: 3000,
+  baseCalories: 210,
+  minProteins: 1,
+  maxProteins: 5,
+  maxCheeses: 4,
+  maxSauces: 4,
+  buns: [
+    { id: 'brioche', nameAr: 'بريوش بالسمسم', price: 0, calories: 210, available: true },
+    { id: 'charcoal', nameAr: 'بريوش فحمي أسود', price: 750, calories: 215, available: true },
+  ],
+  proteins: [
+    { id: 'smash-beef', nameAr: 'سماش لحم عراقي', price: 3500, calories: 280, available: true },
+    { id: 'crispy-chicken', nameAr: 'دجاج كرسبي', price: 3500, calories: 290, available: true },
+  ],
+  cheeses: [
+    { id: 'cheddar', nameAr: 'شيدر ذائب', price: 1000, calories: 85, available: true },
+  ],
+  toppings: [
+    { id: 'lettuce', nameAr: 'خس', price: 0, calories: 10, available: true },
+    { id: 'pickles', nameAr: 'مخلل', price: 0, calories: 10, available: true },
+    { id: 'onion-rings', nameAr: 'حلقات بصل', price: 1000, calories: 140, available: true },
+  ],
+  sauces: [
+    { id: 'jamr-secret', nameAr: 'صوص جَمْر', price: 750, calories: 110, color: '#E05A2B', available: true },
+  ],
+};
+
+const NICHE_LANDING_PROFILES = {
+  pizza: {
+    id: 'pizza',
+    tabLabel: '🍕 مطاعم البيتزا',
+    nicheNameAr: 'مطاعم البيتزا والفطائر',
+    badge: 'مخصص لمطاعم البيتزا والفطائر في العراق 🍕',
+    headlineStart: 'خلّي زبائنك يصمّمون بيتزتهم ويطلبوها مباشرة..',
+    headlineAccent: 'بدون ٢٥٪ عمولة',
+    headlineEnd: 'تطبيقات التوصيل.',
+    lead: 'مع مَعزَب تحصل على منيو إلكتروني بميزة «اصنع بيتزتك عالحطب» (صغير / وسط / كبير + نص بنص) بصور حقيقية ترفع قيمة الفاتورة تلقائياً، مع خريطة بغداد، ربط إعلانات Meta/TikTok، وجهاز كاشير POS.',
+    demoCta: '🍕 جرّب منيو ومختبر «فُورنو بيتزا» لايف',
+    avgOrderIQD: 18000,
+    defaultDailyOrders: 35,
+  },
+  burger: {
+    id: 'burger',
+    tabLabel: '🍔 مطاعم البرجر',
+    nicheNameAr: 'مطاعم البرجر والسماش',
+    badge: 'مخصص لمطاعم البرجر والسماش في العراق 🍔',
+    headlineStart: 'خلّي زبائنك يبنون برجرهم طبقة بطبقة ويطلبوه مباشرة..',
+    headlineAccent: 'بدون ٢٥٪ عمولة',
+    headlineEnd: 'تطبيقات التوصيل.',
+    lead: 'مع نظام مَعزَب تحصل على منيو بمستوى أقوى براندات بغداد، باني البرجر التفاعلي بالصور الحقيقية، خريطة تحديد الموقع وحساب التوصيل تلقائياً، بكسلات الإعلانات، وجهاز استلام الطلبات الذكي POS.',
+    demoCta: '🍔 جرّب منيو ومختبر «جَمْر سماش» لايف',
+    avgOrderIQD: 14000,
+    defaultDailyOrders: 35,
+  },
+  shawarma: {
+    id: 'shawarma',
+    tabLabel: '🌯 الشاورما والمشاوي',
+    nicheNameAr: 'مطاعم الشاورما والمشاوي',
+    badge: 'مخصص لمطاعم الشاورما والمشاوي العراقية 🌯',
+    headlineStart: 'استلم طلبات الشاورما والبوكسات العائلية مباشرة..',
+    headlineAccent: 'بدون ٢٥٪ عمولة',
+    headlineEnd: 'تطبيقات التوصيل.',
+    lead: 'مصمم لسرعة ساعات الذروة بالمطاعم العراقية: اختيار الخبز والصوص والبوكسات بلمسة واحدة، فك روابط موقع الزبون وحساب أجرة التوصيل بالمسافة، وطباعة تذكرة المطبخ الحرارية فوراً.',
+    demoCta: '🌯 جرّب نموذج المنيو السريع لايف',
+    avgOrderIQD: 15000,
+    defaultDailyOrders: 50,
+  },
+  cafe: {
+    id: 'cafe',
+    tabLabel: '☕ الكافيهات والحلويات',
+    nicheNameAr: 'الكافيهات والقهوة المختصة',
+    badge: 'مخصص للكافيهات والقهوة المختصة والحلويات ☕',
+    headlineStart: 'منيو QR للطاولات، استلام السيارة، وأختام ولاء القهوة..',
+    headlineAccent: 'بـ 0% عمولة',
+    headlineEnd: 'مدى الحياة.',
+    lead: 'حوّل زوار الكافيه لزبائن دائمين: باركود للطاولات، رادار «وصلت بالسيارة» للكاشير، وبطاقة أختام ولاء برقم الموبايل (القهوة الخامسة هدية) بدون ما يحمل الزبون أي تطبيق.',
+    demoCta: '☕ جرّب ستايل الكافيه الفاخر لايف',
+    avgOrderIQD: 10000,
+    defaultDailyOrders: 45,
+  },
+};
 
 const THEME_SHOWCASE = [
   {
@@ -60,13 +181,112 @@ export function MaazabLanding({
   platform,
   plans = [],
   demoSlug = 'jamr',
+  pizzaDemoSlug = 'forno',
+  initialDish = '',
   onOpenDemo,
   onOpenSuperAdmin,
 }) {
-  const [billing, setBilling] = useState('annual'); // 'monthly' | 'annual'
-  const [dailyOrders, setDailyOrders] = useState(35);
+  const [activeDish, setActiveDish] = useState(() =>
+    VALID_LANDING_DISHES.includes(initialDish) ? initialDish : 'burger'
+  );
+  const niche = NICHE_LANDING_PROFILES[activeDish] || NICHE_LANDING_PROFILES.burger;
 
-  const avgOrderIQD = 14000;
+  const [billing, setBilling] = useState('annual'); // 'monthly' | 'annual'
+  const [dailyOrders, setDailyOrders] = useState(niche.defaultDailyOrders);
+  const [leadModalOpen, setLeadModalOpen] = useState(false);
+  const [leadSubmitting, setLeadSubmitting] = useState(false);
+  const [leadSubmitted, setLeadSubmitted] = useState(null);
+  const [leadForm, setLeadForm] = useState({
+    restaurantName: '',
+    ownerName: '',
+    phone: '',
+    cityArea: 'بغداد',
+    niche: 'burger',
+    desiredPlan: 'azeema',
+    notes: '',
+  });
+
+  async function handleLeadSubmit(e) {
+    e.preventDefault();
+    setLeadSubmitting(true);
+    try {
+      const res = await apiRequest('/api/leads', {
+        method: 'POST',
+        body: JSON.stringify(leadForm),
+      });
+      setLeadSubmitted(res.lead);
+      toast.success('تم استلام طلبك بنجاح! سيتواصل معك فريق MS Group فوراً 🔥');
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setLeadSubmitting(false);
+    }
+  }
+
+  // Interactive Hero Phone states (visitors can play with real Pizza & Burger builders right on the landing page!)
+  const [heroPizza, setHeroPizza] = useState({
+    sizeId: 'medium',
+    crustId: 'neapolitan',
+    baseSauceId: 'marinara',
+    hasMozzarella: true,
+    extraCheese: true,
+    toppings: { pepperoni: 'full', basil: 'full' },
+    drizzles: [],
+    isComboMeal: false,
+    customName: '',
+  });
+  const [heroBurger, setHeroBurger] = useState({
+    bunId: 'brioche',
+    proteins: { 'smash-beef': 2 },
+    cheeses: { cheddar: 2 },
+    toppings: ['lettuce', 'pickles'],
+    sauces: ['jamr-secret'],
+    isComboMeal: false,
+    customName: '',
+  });
+  const [heroShawarmaZone, setHeroShawarmaZone] = useState('mansour');
+
+  useEffect(() => {
+    if (VALID_LANDING_DISHES.includes(initialDish)) {
+      setActiveDish(initialDish);
+      setDailyOrders(NICHE_LANDING_PROFILES[initialDish].defaultDailyOrders);
+    }
+  }, [initialDish]);
+
+  function selectNiche(dishId) {
+    setActiveDish(dishId);
+    setDailyOrders(NICHE_LANDING_PROFILES[dishId].defaultDailyOrders);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('dish', dishId);
+      window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+    } catch {
+      // ignore
+    }
+  }
+
+  function openNicheDemo() {
+    if (activeDish === 'pizza') {
+      onOpenDemo(`/s/${pizzaDemoSlug}?builder=1`);
+    } else if (activeDish === 'burger') {
+      onOpenDemo(`/s/${demoSlug}?builder=1`);
+    } else if (activeDish === 'shawarma') {
+      onOpenDemo(demoSlug, 'warm');
+    } else {
+      onOpenDemo(demoSlug, 'boutique');
+    }
+  }
+
+  const heroPizzaEval = useMemo(
+    () => evaluateCustomPizzaClient(heroPizza, HERO_PIZZA_MINI_CFG),
+    [heroPizza]
+  );
+  const heroBurgerEval = useMemo(
+    () => evaluateCustomBurgerClient(heroBurger, HERO_BURGER_MINI_CFG),
+    [heroBurger]
+  );
+
+  const avgOrderIQD = niche.avgOrderIQD;
   const savings = useMemo(() => {
     const monthlyGmv = dailyOrders * avgOrderIQD * 30;
     const commissionSavedMonth = Math.round(monthlyGmv * 0.25);
@@ -75,7 +295,7 @@ export function MaazabLanding({
       commissionSavedMonth,
       commissionSavedYear: commissionSavedMonth * 12,
     };
-  }, [dailyOrders]);
+  }, [dailyOrders, avgOrderIQD]);
 
   const subscriptionPlans = useMemo(() => plans.filter((p) => !p.oneTime), [plans]);
   const signaturePlan = useMemo(() => plans.find((p) => p.oneTime), [plans]);
@@ -84,10 +304,11 @@ export function MaazabLanding({
   const posPrice = Number(platform?.posHardwarePrice || 250000);
 
   function planWhatsappUrl(plan) {
+    const nicheNote = ` (تخصص المطعم: ${niche.nicheNameAr})`;
     if (plan.oneTime) {
       return toWhatsappLink(
         salesWa,
-        `مرحباً فريق ${platform?.nameAr || 'مَعزَب'} (${platform?.parentBrand || 'MS Group'})، أرغب بطلب باقة "${plan.nameAr}" (بناء وتملّك نظام خاص لمطعمي لمرة واحدة).`
+        `مرحباً فريق ${platform?.nameAr || 'مَعزَب'} (${platform?.parentBrand || 'MS Group'})، أرغب بطلب باقة "${plan.nameAr}" (بناء وتملّك نظام خاص لمطعمي لمرة واحدة)${nicheNote}.`
       );
     }
     const cycleText = billing === 'annual' ? 'اشتراك سنوي (شهرين مجاناً)' : 'اشتراك شهري';
@@ -98,7 +319,7 @@ export function MaazabLanding({
         : '';
     return toWhatsappLink(
       salesWa,
-      `مرحباً فريق ${platform?.nameAr || 'مَعزَب'} (${platform?.parentBrand || 'MS Group'})، أرغب بالاشتراك في باقة "${plan.nameAr}" — ${cycleText} (${formatIQD(priceVal)})${giftNote}.`
+      `مرحباً فريق ${platform?.nameAr || 'مَعزَب'} (${platform?.parentBrand || 'MS Group'})، أرغب بالاشتراك في باقة "${plan.nameAr}" — ${cycleText} (${formatIQD(priceVal)})${giftNote}${nicheNote}.`
     );
   }
 
@@ -144,7 +365,7 @@ export function MaazabLanding({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onOpenDemo(demoSlug)}
+              onClick={openNicheDemo}
               className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#141413] px-3.5 text-xs font-bold text-white transition-opacity hover:opacity-90"
             >
               <Flame size={15} weight="fill" className="text-[#FF562A]" />
@@ -154,49 +375,83 @@ export function MaazabLanding({
         </div>
       </header>
 
-      {/* ==================== HERO + COMMISSION SAVINGS CALCULATOR ==================== */}
-      <section className="mx-auto max-w-[1120px] px-4 pt-10 pb-12 sm:pt-14 sm:pb-16">
+      {/* ==================== NICHE AD SWITCHER + HERO + INTERACTIVE LIVE PHONE STAGE ==================== */}
+      <section className="mx-auto max-w-[1120px] px-4 pt-6 pb-10 sm:pt-10 sm:pb-14">
+        {/* Specialized Ad-Campaign Niche Switcher Bar (Synced with ?dish=pizza|burger|shawarma|cafe) */}
+        <div className="no-scrollbar mb-6 flex items-center gap-2 overflow-x-auto pb-1">
+          {VALID_LANDING_DISHES.map((id) => {
+            const p = NICHE_LANDING_PROFILES[id];
+            const active = activeDish === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => selectNiche(id)}
+                className={cn(
+                  'h-9 shrink-0 rounded-full border px-3.5 text-xs font-extrabold transition-all',
+                  active
+                    ? 'border-[#141413] bg-[#141413] text-white shadow-sm'
+                    : 'border-[#E2DDD5] bg-white text-[#57524C] hover:border-[#C8281D]/40 hover:text-[#141413]'
+                )}
+              >
+                {p.tabLabel}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12">
+          {/* Right Column: Dynamic Niche Headline & CTAs */}
           <div className="space-y-5 lg:col-span-7">
             <div className="inline-flex items-center gap-2 rounded-full border border-[#E7E4DE] bg-white px-3.5 py-1.5 text-xs font-bold text-[#141413] shadow-2xs">
               <span className="h-2 w-2 rounded-full bg-[#15803D]" />
-              <span>
-                {platform?.parentBrand || 'MS Group'} · مصمم خصيصاً لمطاعم وكافيهات العراق
-              </span>
+              <span>{niche.badge}</span>
             </div>
 
-            <h1 className="m-0 text-[34px] font-black leading-[1.14] tracking-tight text-[#141413] sm:text-[48px]">
-              خلّي طلبات مطعمك تجيك مباشرة..{' '}
-              <span className="text-[#C8281D]">بدون ٢٥٪ عمولة</span> تطبيقات التوصيل.
+            <h1 className="m-0 text-[32px] font-black leading-[1.16] tracking-tight text-[#141413] sm:text-[46px]">
+              {niche.headlineStart}{' '}
+              <span className="text-[#C8281D]">{niche.headlineAccent}</span>{' '}
+              {niche.headlineEnd}
             </h1>
 
-            <p className="m-0 max-w-[580px] text-[15px] leading-relaxed text-[#625E58] sm:text-base">
-              مع نظام <strong>{platform?.nameAr || 'مَعزَب'}</strong> تحصل على منيو إلكتروني بمستوى
-              أقوى براندات بغداد، خريطة تحديد الموقع وحساب التوصيل تلقائياً، ربط بكسلات إعلانات
-              إنستغرام وتيك توك، وجهاز استلام الطلبات الذكي على كاونتر الكاشير — إما{' '}
-              <strong>باشتراك يبدأ من 25,000 د.ع</strong> أو <strong>بتملّك خاص لمرة واحدة</strong>.
+            <p className="m-0 max-w-[590px] text-[14.5px] leading-relaxed text-[#625E58] sm:text-base">
+              {niche.lead} — إما <strong>باشتراك يبدأ من 25,000 د.ع</strong> أو{' '}
+              <strong>بتملّك خاص لمرة واحدة</strong>.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
-              <a
-                href="#pricing"
+              <button
+                type="button"
+                onClick={openNicheDemo}
                 className="inline-flex h-12 items-center gap-2 rounded-2xl bg-[#C8281D] px-6 text-sm font-extrabold text-white shadow-[0_10px_24px_rgba(200,40,29,0.28)] transition-transform active:scale-98"
               >
-                <span>شوف الباقات (تبدأ بـ 25 ألف)</span>
+                <span>{niche.demoCta}</span>
                 <ArrowLeft size={16} weight="bold" />
-              </a>
+              </button>
 
               <button
                 type="button"
-                onClick={() => onOpenDemo(demoSlug)}
+                onClick={() => {
+                  setLeadSubmitted(null);
+                  setLeadForm((p) => ({ ...p, niche: activeDish || 'burger' }));
+                  setLeadModalOpen(true);
+                }}
+                className="inline-flex h-12 items-center gap-2 rounded-2xl bg-[#141413] px-5 text-sm font-extrabold text-[#F5A623] shadow-sm transition-transform active:scale-98"
+              >
+                <Sparkle size={16} weight="fill" />
+                <span>اطلب تجربة مجانية لمطعمك</span>
+              </button>
+
+              <a
+                href="#pricing"
                 className="inline-flex h-12 items-center gap-2 rounded-2xl border border-[#D8D4CC] bg-white px-5 text-sm font-extrabold text-[#141413] hover:bg-[#FAF9F7]"
               >
                 <DeviceMobile size={18} weight="bold" className="text-[#C8281D]" />
-                <span>تجربة نموذج «جَمْر» لايف</span>
-              </button>
+                <span>شوف الباقات (تبدأ بـ 25 ألف)</span>
+              </a>
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-2 text-xs font-bold text-[#625E58]">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1 text-xs font-bold text-[#625E58]">
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle size={15} weight="fill" className="text-[#15803D]" />
                 <span>0% عمولة على الطلبات</span>
@@ -212,62 +467,379 @@ export function MaazabLanding({
             </div>
           </div>
 
-          {/* Interactive Iraqi Commission Savings Calculator */}
+          {/* Left Column: Interactive Live Playable Phone Preview (Tailored to ?dish=...) */}
           <div className="lg:col-span-5">
-            <div className="rounded-[28px] border border-[#E7E4DE] bg-white p-6 shadow-[0_16px_40px_rgba(20,20,19,0.06)]">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold text-[#C8281D]">حاسبة التوفير الفوري</div>
-                  <h2 className="mt-0.5 m-0 text-lg font-extrabold text-[#141413]">
-                    شكد تروح عليك عمولات بالشهر؟
-                  </h2>
-                </div>
-                <span className="grid h-10 w-10 place-items-center rounded-2xl bg-[#FDF2F1] text-[#C8281D]">
-                  <Lightning size={20} weight="fill" />
+            <div
+              style={{
+                background:
+                  activeDish === 'cafe'
+                    ? 'linear-gradient(155deg, #1E4D3B 0%, #112B21 100%)'
+                    : 'linear-gradient(155deg, #C8281D 0%, #8E1616 58%, #4F0A0A 100%)',
+              }}
+              className="relative overflow-hidden rounded-[32px] p-4 shadow-[0_22px_50px_rgba(32,12,8,0.20)] sm:p-5"
+            >
+              {/* Floating Live Direct-Order Chip */}
+              <div className="mb-3 flex items-center justify-between gap-2 text-[11px] font-extrabold text-white">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-black/30 px-3 py-1 backdrop-blur-xs ring-1 ring-white/15">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-[#4ADE80]" />
+                  <span>جرّبها بيدك هنا مباشرة 👇</span>
+                </span>
+                <span className="rounded-full bg-[#FFB020] px-2.5 py-0.5 text-[10px] font-black text-[#1A0E0C]">
+                  0% عمولة
                 </span>
               </div>
 
-              <div className="mt-5 rounded-2xl bg-[#FAF9F7] p-4 ring-1 ring-[#ECEAE4]">
-                <div className="flex items-baseline justify-between text-xs font-bold">
-                  <span className="text-[#625E58]">عدد طلبات مطعمك المباشرة يومياً</span>
-                  <span className="ltr-num font-mono text-lg font-black text-[#141413]">
-                    {dailyOrders} طلب / يوم
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={10}
-                  max={150}
-                  step={5}
-                  value={dailyOrders}
-                  onChange={(e) => setDailyOrders(Number(e.target.value))}
-                  className="mt-3 w-full accent-[#C8281D]"
-                />
-                <div className="mt-1 flex justify-between text-[10.5px] font-semibold text-[#8E8980]">
-                  <span>10 طلبات</span>
-                  <span>متوسط السلة 14,000 د.ع</span>
-                  <span>150 طلب</span>
+              {/* iPhone Mockup Frame */}
+              <div className="mx-auto overflow-hidden rounded-[26px] border-[5px] border-[#1A1412] bg-[#FAF6F0] text-[#1E1410] shadow-2xl">
+                {/* === 1. LIVE INTERACTIVE PIZZA BUILDER PHONE (?dish=pizza) === */}
+                {activeDish === 'pizza' && (
+                  <div className="p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-black text-[#8E1616]">فُورنو · اصنع بيتزتك</div>
+                        <div className="text-[10px] font-semibold text-[#7A6B60]">
+                          نابوليتانا عالحطب · اضغط المكونات
+                        </div>
+                      </div>
+                      <div className="inline-flex items-center gap-0.5 rounded-full border border-[#E5D6C3] bg-white p-0.5">
+                        {HERO_PIZZA_MINI_CFG.sizes.map((sz) => (
+                          <button
+                            key={sz.id}
+                            type="button"
+                            onClick={() => setHeroPizza((p) => ({ ...p, sizeId: sz.id }))}
+                            className={cn(
+                              'h-6 w-6 rounded-full font-mono text-[10px] font-black transition-colors',
+                              heroPizza.sizeId === sz.id
+                                ? 'bg-[#C8281D] text-white'
+                                : 'text-[#5C493D]'
+                            )}
+                          >
+                            {sz.code}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="my-1.5 h-[206px] rounded-2xl bg-[radial-gradient(circle,#FFFDF9_0%,#F6E8D5_100%)]">
+                      <PizzaPhotoStage
+                        spec={heroPizza}
+                        builderConfig={HERO_PIZZA_MINI_CFG}
+                        compact
+                        showHalfLabels={false}
+                      />
+                    </div>
+
+                    {/* Playable 1-Tap Topping Chips */}
+                    <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                      {[
+                        { id: 'pepperoni', label: 'بيبروني' },
+                        { id: 'mushroom', label: 'فطر' },
+                        { id: 'olives', label: 'زيتون' },
+                        { id: 'basil', label: 'ريحان' },
+                      ].map((chip) => {
+                        const on = Boolean(heroPizza.toppings?.[chip.id]);
+                        return (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            onClick={() =>
+                              setHeroPizza((prev) => {
+                                const next = { ...(prev.toppings || {}) };
+                                if (next[chip.id]) delete next[chip.id];
+                                else next[chip.id] = 'full';
+                                return { ...prev, toppings: next };
+                              })
+                            }
+                            className={cn(
+                              'h-7 rounded-full border px-2.5 text-[10.5px] font-extrabold transition-all',
+                              on
+                                ? 'border-[#C8281D] bg-[#C8281D] text-white shadow-xs'
+                                : 'border-[#E2D4C3] bg-white text-[#4A382D]'
+                            )}
+                          >
+                            {on ? '✓ ' : '+ '}
+                            {chip.label}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHeroPizza((p) => ({
+                            ...p,
+                            crustId: 'stuffed',
+                            toppings: { pepperoni: 'right', 'chicken-bbq': 'left', mushroom: 'left' },
+                            drizzles: ['ranch-swirl'],
+                          }))
+                        }
+                        className="h-7 rounded-full border border-[#1E1410] bg-[#1E1410] px-2.5 text-[10.5px] font-extrabold text-[#FFB020]"
+                      >
+                        🌓 نص بنص
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenDemo(`/s/${pizzaDemoSlug}?builder=1`)}
+                      className="mt-2.5 flex h-10 w-full items-center justify-between rounded-xl bg-[#8E1616] px-3 text-xs font-black text-white shadow-sm hover:bg-[#741111]"
+                    >
+                      <span>افتح مختبر البيتزا الكامل ←</span>
+                      <span className="tabular text-[#FFB020]">{formatIQD(heroPizzaEval.unitPrice)}</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* === 2. LIVE INTERACTIVE BURGER BUILDER PHONE (?dish=burger) === */}
+                {activeDish === 'burger' && (
+                  <div className="p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-black text-[#8E1616]">جَمْر · اصنع برجرك</div>
+                        <div className="text-[10px] font-semibold text-[#7A6B60]">
+                          كل طبقة حقيقية ترفع قيمة الفاتورة
+                        </div>
+                      </div>
+                      <span className="rounded-full bg-[#FFF2E6] px-2 py-0.5 text-[10px] font-black text-[#B82015]">
+                        {heroBurgerEval.layerCount} طبقات
+                      </span>
+                    </div>
+
+                    <div className="my-1.5 h-[206px] rounded-2xl bg-[radial-gradient(circle,#FFFDF9_0%,#F6E8D5_100%)]">
+                      <BurgerPhotoStack spec={heroBurger} builderConfig={HERO_BURGER_MINI_CFG} />
+                    </div>
+
+                    <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHeroBurger((p) => {
+                            const curr = Number(p.proteins?.['smash-beef'] || 1);
+                            const next = curr >= 3 ? 1 : curr + 1;
+                            return { ...p, proteins: { ...p.proteins, 'smash-beef': next }, cheeses: { cheddar: next } };
+                          })
+                        }
+                        className="h-7 rounded-full border border-[#C8281D] bg-[#C8281D] px-2.5 text-[10.5px] font-extrabold text-white"
+                      >
+                        + شريحة سماش ({heroBurger.proteins?.['smash-beef'] || 1}×)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHeroBurger((p) => {
+                            const has = (p.toppings || []).includes('onion-rings');
+                            return {
+                              ...p,
+                              toppings: has
+                                ? p.toppings.filter((x) => x !== 'onion-rings')
+                                : [...(p.toppings || []), 'onion-rings'],
+                            };
+                          })
+                        }
+                        className={cn(
+                          'h-7 rounded-full border px-2.5 text-[10.5px] font-extrabold',
+                          (heroBurger.toppings || []).includes('onion-rings')
+                            ? 'border-[#C8281D] bg-[#FFF2EB] text-[#8E1616]'
+                            : 'border-[#E2D4C3] bg-white text-[#4A382D]'
+                        )}
+                      >
+                        + حلقات بصل
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHeroBurger((p) => ({
+                            ...p,
+                            bunId: p.bunId === 'charcoal' ? 'brioche' : 'charcoal',
+                          }))
+                        }
+                        className={cn(
+                          'h-7 rounded-full border px-2.5 text-[10.5px] font-extrabold',
+                          heroBurger.bunId === 'charcoal'
+                            ? 'border-[#1E1410] bg-[#1E1410] text-[#FFB020]'
+                            : 'border-[#E2D4C3] bg-white text-[#4A382D]'
+                        )}
+                      >
+                        🖤 خبز فحمي
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenDemo(`/s/${demoSlug}?builder=1`)}
+                      className="mt-2.5 flex h-10 w-full items-center justify-between rounded-xl bg-[#8E1616] px-3 text-xs font-black text-white shadow-sm hover:bg-[#741111]"
+                    >
+                      <span>افتح مختبر البرجر الكامل ←</span>
+                      <span className="tabular text-[#FFB020]">{formatIQD(heroBurgerEval.unitPrice)}</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* === 3. SHAWARMA & IRAQI GRILLS INTERACTIVE PREVIEW (?dish=shawarma) === */}
+                {activeDish === 'shawarma' && (
+                  <div className="space-y-2.5 p-3.5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-xs font-black text-[#8E1616]">🌯 شاورما ومشاوي الذروة</div>
+                        <div className="text-[10px] font-semibold text-[#7A6B60]">
+                          حساب توصيل بغداد بالمسافة + كاشير POS
+                        </div>
+                      </div>
+                      <span className="rounded-full bg-[#EEFBF3] px-2 py-0.5 text-[10px] font-black text-[#15803D]">
+                        تذكرة مطبخ فورية
+                      </span>
+                    </div>
+
+                    <div className="rounded-2xl border border-[#EAE0D3] bg-white p-3">
+                      <div className="text-[11px] font-extrabold text-[#1E1410]">
+                        بوكس الشاورما العائلي (١٢ صاج + ثومية + بطاطا)
+                      </div>
+                      <div className="mt-2 flex gap-1.5">
+                        {[
+                          { id: 'mansour', label: 'المنصور (2 كم)', fee: 2000 },
+                          { id: 'karrada', label: 'الكرادة (6 كم)', fee: 3000 },
+                        ].map((z) => (
+                          <button
+                            key={z.id}
+                            type="button"
+                            onClick={() => setHeroShawarmaZone(z.id)}
+                            className={cn(
+                              'flex-1 rounded-xl border px-2 py-1.5 text-[10.5px] font-extrabold',
+                              heroShawarmaZone === z.id
+                                ? 'border-[#C8281D] bg-[#FFF4EE] text-[#8E1616]'
+                                : 'border-[#E5DACB] bg-[#FAF6F0] text-[#5B4D43]'
+                            )}
+                          >
+                            {z.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="mt-2.5 flex items-center justify-between border-t border-[#F0E7DC] pt-2 text-xs font-black">
+                        <span className="text-[#6B5D54]">الإجمالي مع التوصيل (0% عمولة)</span>
+                        <span className="tabular text-[#8E1616]">
+                          {formatIQD(heroShawarmaZone === 'mansour' ? 24000 : 25000)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenDemo(demoSlug, 'warm')}
+                      className="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[#8E1616] text-xs font-black text-white"
+                    >
+                      <span>جرّب المنيو السريع للمشاوي والشاورما ←</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* === 4. SPECIALTY CAFE & CURBSIDE RADAR PREVIEW (?dish=cafe) === */}
+                {activeDish === 'cafe' && (
+                  <div className="space-y-2.5 p-3.5">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 text-xs font-black text-[#193F32]">
+                        <Coffee size={15} weight="fill" />
+                        <span>كافيه مختص · ولاء واستلام سيارة</span>
+                      </div>
+                      <span className="rounded-full bg-[#EEFBF3] px-2 py-0.5 text-[10px] font-black text-[#15803D]">
+                        بدون تطبيق
+                      </span>
+                    </div>
+
+                    <div className="rounded-2xl bg-[#193F32] p-3 text-[#F6EFE4]">
+                      <div className="flex items-center justify-between text-[11px] font-extrabold">
+                        <span>بطاقة أختام القهوة</span>
+                        <span className="text-[#FFB020]">٤ من ٥ أختام</span>
+                      </div>
+                      <div className="mt-2 grid grid-cols-5 gap-1.5">
+                        {[1, 2, 3, 4, 5].map((n) => (
+                          <div
+                            key={n}
+                            className={cn(
+                              'grid h-8 place-items-center rounded-xl text-xs font-black',
+                              n <= 4 ? 'bg-[#FFB020] text-[#193F32]' : 'border border-dashed border-white/35 text-white/70'
+                            )}
+                          >
+                            {n <= 4 ? '✓' : '🎁'}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between rounded-2xl border border-[#DCE8E2] bg-white px-3 py-2 text-[11px] font-extrabold text-[#193F32]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Car size={16} weight="fill" className="text-[#15803D]" />
+                        <span>رادار وصول السيارة (200 متر)</span>
+                      </span>
+                      <span className="rounded-full bg-[#EEFBF3] px-2 py-0.5 text-[10px] text-[#15803D]">
+                        نشط
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenDemo(demoSlug, 'boutique')}
+                      className="flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[#193F32] text-xs font-black text-white"
+                    >
+                      <span>جرّب ستايل الكافيه الزمردي لايف ←</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Interactive Iraqi Commission Savings Calculator Strip right below Hero */}
+        <div className="mt-8 rounded-[28px] border border-[#E7E4DE] bg-white p-5 shadow-[0_12px_32px_rgba(20,20,19,0.05)] sm:p-6">
+          <div className="grid grid-cols-1 items-center gap-5 lg:grid-cols-12">
+            <div className="lg:col-span-4">
+              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C8281D]">
+                <Lightning size={15} weight="fill" />
+                <span>حاسبة التوفير ({niche.nicheNameAr})</span>
+              </div>
+              <h2 className="mt-1 m-0 text-lg font-extrabold text-[#141413]">
+                شكد تروح عليك عمولات بالشهر؟
+              </h2>
+              <p className="mt-1 m-0 text-xs text-[#625E58]">
+                اشتراك باقة <strong>مَعزَب ضيافة (25,000 د.ع)</strong> يطلع سعره من{' '}
+                <strong className="text-[#141413]">أول يوم شغل!</strong>
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-[#FAF9F7] p-4 ring-1 ring-[#ECEAE4] lg:col-span-4">
+              <div className="flex items-baseline justify-between text-xs font-bold">
+                <span className="text-[#625E58]">عدد طلباتك يومياً</span>
+                <span className="ltr-num font-mono text-base font-black text-[#141413]">
+                  {dailyOrders} طلب / يوم
+                </span>
+              </div>
+              <input
+                type="range"
+                min={10}
+                max={150}
+                step={5}
+                value={dailyOrders}
+                onChange={(e) => setDailyOrders(Number(e.target.value))}
+                className="mt-2.5 w-full accent-[#C8281D]"
+              />
+              <div className="mt-1 flex justify-between text-[10.5px] font-semibold text-[#8E8980]">
+                <span>10 طلبات</span>
+                <span>متوسط السلة {formatIQD(avgOrderIQD)}</span>
+                <span>150 طلب</span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 lg:col-span-4">
+              <div className="rounded-2xl border border-[#BBE9CB] bg-[#EEFBF3] p-3.5">
+                <div className="text-[11px] font-bold text-[#15803D]">توفّر شهرياً (بدل 25%)</div>
+                <div className="tabular mt-1 text-lg font-black text-[#15803D]">
+                  {formatIQD(savings.commissionSavedMonth)}
                 </div>
               </div>
-
-              <div className="mt-4 grid grid-cols-2 gap-2.5">
-                <div className="rounded-2xl border border-[#BBE9CB] bg-[#EEFBF3] p-3.5">
-                  <div className="text-[11px] font-bold text-[#15803D]">توفّر شهرياً (بدل 25%)</div>
-                  <div className="tabular mt-1 text-lg font-black text-[#15803D]">
-                    {formatIQD(savings.commissionSavedMonth)}
-                  </div>
+              <div className="rounded-2xl border border-[#E7E4DE] bg-[#141413] p-3.5 text-white">
+                <div className="text-[11px] font-semibold text-white/70">توفّر خلال سنة كاملة</div>
+                <div className="tabular mt-1 text-lg font-black text-[#F5A623]">
+                  {formatIQD(savings.commissionSavedYear)}
                 </div>
-                <div className="rounded-2xl border border-[#E7E4DE] bg-[#141413] p-3.5 text-white">
-                  <div className="text-[11px] font-semibold text-white/70">توفّر خلال سنة كاملة</div>
-                  <div className="tabular mt-1 text-lg font-black text-[#F5A623]">
-                    {formatIQD(savings.commissionSavedYear)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-4 rounded-xl bg-[#FAF9F7] px-3.5 py-2.5 text-center text-xs font-semibold text-[#625E58]">
-                يعني اشتراك باقة <strong>مَعزَب ضيافة (25,000 د.ع)</strong> يطلع سعره من{' '}
-                <strong className="text-[#141413]">أول يوم شغل فقط!</strong>
               </div>
             </div>
           </div>
@@ -689,6 +1261,156 @@ export function MaazabLanding({
           </div>
         </div>
       </footer>
+
+      {/* ==================== FREE TRIAL / SALES LEAD CAPTURE MODAL ==================== */}
+      {leadModalOpen && (
+        <div
+          dir="rtl"
+          className="fixed inset-0 z-[80] grid place-items-center bg-black/65 p-4 backdrop-blur-[2px]"
+          onClick={() => setLeadModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-[460px] overflow-hidden rounded-[26px] bg-white text-[#141413] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between bg-[#141413] px-5 py-3.5 text-white">
+              <div>
+                <div className="text-sm font-black">اطلب نسخة تجريبية مجانية لمطعمك</div>
+                <div className="text-[11px] text-white/65">
+                  نجهّز لك منيو حي باسم مطعمك خلال دقائق لتجرّبه بنفسك!
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="إغلاق"
+                onClick={() => setLeadModalOpen(false)}
+                className="grid h-8 w-8 place-items-center rounded-full bg-white/12 text-white"
+              >
+                <X size={16} weight="bold" />
+              </button>
+            </div>
+
+            <div className="p-5">
+              {leadSubmitted ? (
+                <div className="space-y-4 text-center">
+                  <CheckCircle size={42} weight="fill" className="mx-auto text-[#15803D]" />
+                  <div>
+                    <h3 className="m-0 text-base font-black text-[#141413]">
+                      تم استلام طلب مطعم «{leadSubmitted.restaurantName}» بنجاح!
+                    </h3>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[#625E58]">
+                      فريق {platform?.parentBrand || 'MS Group'} استلم بياناتك فوراً وسيتواصل معك على رقمك{' '}
+                      <strong className="ltr-num font-mono">{leadSubmitted.phone}</strong>.
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <a
+                      href={toWhatsappLink(
+                        salesWa,
+                        `مرحباً فريق ${platform?.nameAr || 'مَعزَب'}، سجّلت طلب تجربة لمطعم "${leadSubmitted.restaurantName}" (${leadSubmitted.cityArea}) ورقمي ${leadSubmitted.phone}.`
+                      )}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#15803D] text-xs font-extrabold text-white"
+                    >
+                      <WhatsappLogo size={17} weight="fill" />
+                      <span>تسريع التجهيز عبر واتساب الآن</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setLeadModalOpen(false)}
+                      className="h-10 rounded-xl border border-[#E7E4DE] text-xs font-bold text-[#625E58]"
+                    >
+                      إغلاق
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleLeadSubmit} className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#625E58]">اسم المطعم أو الكافيه *</label>
+                    <input
+                      required
+                      placeholder="مثلاً: برجر المنصور أو شاورما الكرادة"
+                      value={leadForm.restaurantName}
+                      onChange={(e) => setLeadForm({ ...leadForm, restaurantName: e.target.value })}
+                      className="h-10 w-full rounded-xl border border-[#E7E4DE] px-3 text-xs outline-none focus:border-[#141413]"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-[#625E58]">اسمك الكريم</label>
+                      <input
+                        placeholder="مثلاً: كابتن علي"
+                        value={leadForm.ownerName}
+                        onChange={(e) => setLeadForm({ ...leadForm, ownerName: e.target.value })}
+                        className="h-10 w-full rounded-xl border border-[#E7E4DE] px-3 text-xs outline-none focus:border-[#141413]"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-[#625E58]">رقم الموبايل / واتساب *</label>
+                      <input
+                        required
+                        inputMode="tel"
+                        placeholder="077XXXXXXXX"
+                        value={leadForm.phone}
+                        onChange={(e) => setLeadForm({ ...leadForm, phone: e.target.value })}
+                        className="ltr-num h-10 w-full rounded-xl border border-[#E7E4DE] px-3 font-mono text-xs outline-none focus:border-[#141413]"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-[#625E58]">المنطقة / المحافظة</label>
+                      <input
+                        placeholder="بغداد - المنصور"
+                        value={leadForm.cityArea}
+                        onChange={(e) => setLeadForm({ ...leadForm, cityArea: e.target.value })}
+                        className="h-10 w-full rounded-xl border border-[#E7E4DE] px-3 text-xs outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-[#625E58]">نوع المطعم</label>
+                      <select
+                        value={leadForm.niche}
+                        onChange={(e) => setLeadForm({ ...leadForm, niche: e.target.value })}
+                        className="h-10 w-full rounded-xl border border-[#E7E4DE] bg-white px-2.5 text-xs font-bold"
+                      >
+                        <option value="burger">🍔 برجر وسماش</option>
+                        <option value="shawarma">🌯 شاورما ومشاوي</option>
+                        <option value="cafe">☕ كافيه وحلويات</option>
+                        <option value="pizza">🍕 بيتزا ومعجنات</option>
+                        <option value="general">🍽️ مطعم عام</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-[#625E58]">الباقة المهتم بها</label>
+                    <select
+                      value={leadForm.desiredPlan}
+                      onChange={(e) => setLeadForm({ ...leadForm, desiredPlan: e.target.value })}
+                      className="h-10 w-full rounded-xl border border-[#E7E4DE] bg-white px-2.5 text-xs font-bold"
+                    >
+                      <option value="dhiyafa">مَعزَب ضيافة (25,000 د.ع / شهرياً)</option>
+                      <option value="azeema">مَعزَب عَزيمة (50,000 د.ع / شهرياً)</option>
+                      <option value="diwan">دِيوان المَعزَب (100,000 د.ع — POS هدية بالسنوي)</option>
+                      <option value="signature">مَعزَب خاص (تملّك دائم لمرة واحدة)</option>
+                    </select>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={leadSubmitting}
+                    className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#C8281D] text-sm font-extrabold text-white shadow-md disabled:opacity-50"
+                  >
+                    <Sparkle size={16} weight="fill" />
+                    <span>{leadSubmitting ? 'جاري الإرسال...' : 'أرسل طلب التجربة المجانية الآن'}</span>
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

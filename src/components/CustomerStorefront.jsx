@@ -54,11 +54,14 @@ import {
 import { buildStageCssVars, resolveStagePalette, STAGE_PALETTE_OPTIONS } from '../lib/stagePalette';
 import { locateFastGps } from '../lib/gps';
 import { evaluateCustomBurgerClient, serializeCustomBurgerKey } from '../lib/burgerBuilder';
+import { evaluateCustomPizzaClient, serializeCustomPizzaKey } from '../lib/pizzaBuilder';
 
 const loadBaghdadLocationPicker = () => import('./BaghdadLocationPicker');
 const BaghdadLocationPicker = lazy(loadBaghdadLocationPicker);
 const loadBurgerBuilderSheet = () => import('./BurgerBuilderSheet');
 const BurgerBuilderSheet = lazy(loadBurgerBuilderSheet);
+const loadPizzaBuilderSheet = () => import('./PizzaBuilderSheet');
+const PizzaBuilderSheet = lazy(loadPizzaBuilderSheet);
 
 const PICKUP_SLOTS = [
   { id: 'asap', label: 'أقرب وقت' },
@@ -112,6 +115,7 @@ export function CustomerStorefront({
   categories = [],
   modifierGroups = [],
   burgerBuilder = null,
+  pizzaBuilder = null,
   addons = [],
   menu = [],
   baghdadAreas = [],
@@ -126,6 +130,7 @@ export function CustomerStorefront({
   initialOfferId = '',
   initialPromoCode = '',
   initialBuilderOpen = false,
+  initialPizzaOpen = false,
 }) {
   const features = tenantMeta?.features || {};
   const isSuspendedOrExpired = Boolean(tenantMeta?.isExpired);
@@ -193,6 +198,8 @@ export function CustomerStorefront({
   const [editingCartKey, setEditingCartKey] = useState(null);
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingBuilderEntry, setEditingBuilderEntry] = useState(null);
+  const [pizzaBuilderOpen, setPizzaBuilderOpen] = useState(false);
+  const [editingPizzaEntry, setEditingPizzaEntry] = useState(null);
   const [selectedModifiers, setSelectedModifiers] = useState({});
   const [selectedAddonIds, setSelectedAddonIds] = useState([]);
   const [selectedRemovals, setSelectedRemovals] = useState([]);
@@ -269,15 +276,17 @@ export function CustomerStorefront({
     return () => clearTimeout(t);
   }, [features.mapPicker, cart.length]);
 
-  // Preload Burger Builder sheet chunk silently after idle so opening it feels instantaneous
+  // Preload Burger / Pizza Builder sheet chunks silently after idle so opening feels instantaneous
   const canUseBurgerBuilder = Boolean(features.burgerBuilder && burgerBuilder?.enabled);
+  const canUsePizzaBuilder = Boolean(features.pizzaBuilder && pizzaBuilder?.enabled);
   useEffect(() => {
-    if (!canUseBurgerBuilder) return;
+    if (!canUseBurgerBuilder && !canUsePizzaBuilder) return;
     const t = setTimeout(() => {
-      loadBurgerBuilderSheet().catch(() => {});
+      if (canUseBurgerBuilder) loadBurgerBuilderSheet().catch(() => {});
+      if (canUsePizzaBuilder) loadPizzaBuilderSheet().catch(() => {});
     }, 1500);
     return () => clearTimeout(t);
-  }, [canUseBurgerBuilder]);
+  }, [canUseBurgerBuilder, canUsePizzaBuilder]);
 
   useEffect(() => () => simpleGpsCancelRef.current?.(), []);
 
@@ -316,14 +325,17 @@ export function CustomerStorefront({
       }
     }
 
-    if (initialBuilderOpen && canUseBurgerBuilder) {
+    if ((initialPizzaOpen || (initialBuilderOpen && !canUseBurgerBuilder)) && canUsePizzaBuilder) {
+      setEditingPizzaEntry(null);
+      setPizzaBuilderOpen(true);
+    } else if (initialBuilderOpen && canUseBurgerBuilder) {
       setEditingBuilderEntry(null);
       setBuilderOpen(true);
     } else if (initialOfferId) {
       const target = menu.find((m) => m.id === initialOfferId && m.available);
       if (target) openCustomizeSheet(target);
     }
-  }, [menu, initialCheckoutOpen, initialOfferId, initialBuilderOpen, canUseBurgerBuilder, cart.length, tenantSlug]);
+  }, [menu, initialCheckoutOpen, initialOfferId, initialBuilderOpen, initialPizzaOpen, canUseBurgerBuilder, canUsePizzaBuilder, cart.length, tenantSlug]);
 
   // Debounced Phone Loyalty Check (supports Arabic-Indic & Persian digits seamlessly)
   useEffect(() => {
@@ -465,6 +477,24 @@ export function CustomerStorefront({
               nameAr: ev.titleAr,
               price: ev.unitPrice,
               available: Boolean(features.burgerBuilder && burgerBuilder?.enabled),
+            },
+            chosenModifiers: ev.modifiers,
+            chosenAddons: ev.addons,
+            removals: [],
+            unitTotal: ev.unitPrice,
+            lineTotal: ev.unitPrice * entry.quantity,
+          };
+        }
+        if (entry.isCustomPizza || entry.itemId === '__custom_pizza__') {
+          const ev = evaluateCustomPizzaClient(entry.customPizza, pizzaBuilder);
+          return {
+            ...entry,
+            isCustomPizza: true,
+            item: {
+              id: '__custom_pizza__',
+              nameAr: ev.titleAr,
+              price: ev.unitPrice,
+              available: Boolean(features.pizzaBuilder && pizzaBuilder?.enabled),
             },
             chosenModifiers: ev.modifiers,
             chosenAddons: ev.addons,
@@ -720,6 +750,37 @@ export function CustomerStorefront({
     toast.success(replaceKey ? `تم تحديث ${ev.titleAr} 🍔` : `تمت إضافة ${ev.titleAr} للسلة 🔥`);
   }
 
+  function addCustomPizzaToCart(customSpec, qty = 1, replaceKey = null) {
+    if (!canUsePizzaBuilder || isSuspendedOrExpired) return;
+    const ev = evaluateCustomPizzaClient(customSpec, pizzaBuilder);
+    if (!ev.valid) return;
+    const key = serializeCustomPizzaKey(customSpec);
+    setCart((prev) => {
+      const base = replaceKey ? prev.filter((p) => p.key !== replaceKey) : prev;
+      const existing = base.find((p) => p.key === key);
+      if (existing) {
+        return base.map((p) => (p.key === key ? { ...p, quantity: p.quantity + qty } : p));
+      }
+      return [
+        ...base,
+        {
+          key,
+          itemId: '__custom_pizza__',
+          isCustomPizza: true,
+          customPizza: customSpec,
+          modifierSelections: {},
+          addonIds: [],
+          removals: [],
+          quantity: qty,
+        },
+      ];
+    });
+    if (!replaceKey) {
+      trackAddToCart({ id: '__custom_pizza__', nameAr: ev.titleAr, price: ev.unitPrice }, qty, ev.unitPrice);
+    }
+    toast.success(replaceKey ? `تم تحديث ${ev.titleAr} 🍕` : `تمت إضافة ${ev.titleAr} للسلة 🔥`);
+  }
+
   function adjustPlainItem(item, delta) {
     const plainKey = `${item.id}::::::`;
     setCart((prev) => {
@@ -910,6 +971,7 @@ export function CustomerStorefront({
             addonIds: c.addonIds || [],
             removals: c.removals || [],
             ...(c.isCustomBurger ? { customBurger: c.customBurger } : {}),
+            ...(c.isCustomPizza ? { customPizza: c.customPizza } : {}),
           })),
         }),
       });
@@ -1011,53 +1073,105 @@ export function CustomerStorefront({
         : 'border-[#E7E4DE] bg-white text-[#625E58]'
     );
 
-  // High-Impact Interactive Stacked-Photo Burger Builder Promo Banner (Across All 4 Themes!)
+  // High-Impact Interactive Dish Builder Promo Banner (Burger &/or Pizza Across All 4 Themes!)
   const render3DBurgerBuilderBanner = () => {
-    if (!canUseBurgerBuilder || isSuspendedOrExpired) return null;
+    if ((!canUseBurgerBuilder && !canUsePizzaBuilder) || isSuspendedOrExpired) return null;
+    const minPizzaPrice = Math.min(
+      ...((pizzaBuilder?.sizes || []).filter((s) => s.available !== false).map((s) => Number(s.basePrice || 8000))),
+      8000
+    );
     return (
-      <div className="mb-5">
-        <button
-          type="button"
-          onClick={() => {
-            setEditingBuilderEntry(null);
-            setBuilderOpen(true);
-          }}
-          className={cn(
-            'group relative flex w-full items-center justify-between gap-3 overflow-hidden rounded-[26px] border p-4 text-right shadow-lg transition-transform active:scale-[0.99]',
-            isTwoGuys
-              ? 'border-[var(--stage-cta-bg,#FFB020)]/45 bg-gradient-to-l from-[var(--stage-card,#22503F)] via-[var(--stage-deep,#10291F)] to-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)]'
-              : 'border-[#141413]/15 bg-gradient-to-l from-[#1C0F0D] via-[#5C0C0C] to-[#8E1616] text-white'
-          )}
-        >
-          <div className="min-w-0 flex-1">
-            <div className="inline-flex items-center gap-1 rounded-full bg-[#FFB020] px-2.5 py-0.5 text-[10px] font-black text-[#1D0B09]">
-              <Sparkle size={11} weight="fill" />
-              <span>جديد · طبقة بطبقة على ذوقك</span>
+      <div className="mb-5 space-y-2.5">
+        {canUseBurgerBuilder && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingBuilderEntry(null);
+              setBuilderOpen(true);
+            }}
+            className={cn(
+              'group relative flex w-full items-center justify-between gap-3 overflow-hidden rounded-[26px] border p-4 text-right shadow-lg transition-transform active:scale-[0.99]',
+              isTwoGuys
+                ? 'border-[var(--stage-cta-bg,#FFB020)]/45 bg-gradient-to-l from-[var(--stage-card,#22503F)] via-[var(--stage-deep,#10291F)] to-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)]'
+                : 'border-[#141413]/15 bg-gradient-to-l from-[#1C0F0D] via-[#5C0C0C] to-[#8E1616] text-white'
+            )}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="inline-flex items-center gap-1 rounded-full bg-[#FFB020] px-2.5 py-0.5 text-[10px] font-black text-[#1D0B09]">
+                <Sparkle size={11} weight="fill" />
+                <span>جديد · طبقة بطبقة على ذوقك</span>
+              </div>
+              <h3 className="mt-1.5 m-0 text-[16px] font-black leading-snug text-white">
+                {burgerBuilder?.titleAr || 'اصنع برجرك بنفسك'}
+              </h3>
+              <p className="mt-0.5 m-0 text-[11.5px] leading-relaxed text-white/80">
+                {burgerBuilder?.subtitleAr || 'اختار الخبز واللحم والجبن والصوصات وشوف برجرك ينبني قدّامك طبقة بطبقة!'}
+              </p>
+              <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-extrabold text-[#FFB020] ring-1 ring-white/15">
+                <span>ابتداءً من {formatIQD(burgerBuilder?.basePrice || 3000)}</span>
+                <span>·</span>
+                <span>صمّم برجرك الآن ←</span>
+              </div>
             </div>
-            <h3 className="mt-1.5 m-0 text-[16px] font-black leading-snug text-white">
-              {burgerBuilder?.titleAr || 'اصنع برجرك بنفسك'}
-            </h3>
-            <p className="mt-0.5 m-0 text-[11.5px] leading-relaxed text-white/80">
-              {burgerBuilder?.subtitleAr || 'اختار الخبز واللحم والجبن والصوصات وشوف برجرك ينبني قدّامك طبقة بطبقة!'}
-            </p>
-            <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-extrabold text-[#FFB020] ring-1 ring-white/15">
-              <span>ابتداءً من {formatIQD(burgerBuilder?.basePrice || 3000)}</span>
-              <span>·</span>
-              <span>صمّم برجرك الآن ←</span>
-            </div>
-          </div>
 
-          <div className="relative grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-[#FFF7EE] ring-1 ring-white/25">
-            <img
-              src="/images/cutouts/jamr-monster.webp"
-              alt="اصنع برجرك بنفسك"
-              className="stage-cutout-shadow h-18 w-18 object-contain transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-3"
-            />
-            <span className="absolute -bottom-1.5 rounded-full bg-[#FFB020] px-2 py-0.5 text-[9px] font-black text-[#1D0B09] shadow-sm">
-              على ذوقك
-            </span>
-          </div>
-        </button>
+            <div className="relative grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-[#FFF7EE] ring-1 ring-white/25">
+              <img
+                src="/images/cutouts/jamr-monster.webp"
+                alt="اصنع برجرك بنفسك"
+                className="stage-cutout-shadow h-18 w-18 object-contain transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-3"
+              />
+              <span className="absolute -bottom-1.5 rounded-full bg-[#FFB020] px-2 py-0.5 text-[9px] font-black text-[#1D0B09] shadow-sm">
+                على ذوقك
+              </span>
+            </div>
+          </button>
+        )}
+
+        {canUsePizzaBuilder && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingPizzaEntry(null);
+              setPizzaBuilderOpen(true);
+            }}
+            className={cn(
+              'group relative flex w-full items-center justify-between gap-3 overflow-hidden rounded-[26px] border p-4 text-right shadow-lg transition-transform active:scale-[0.99]',
+              isTwoGuys
+                ? 'border-[var(--stage-cta-bg,#FFB020)]/45 bg-gradient-to-l from-[var(--stage-card,#22503F)] via-[var(--stage-deep,#10291F)] to-[var(--stage-card,#22503F)] text-[var(--stage-text,#F6EFE4)]'
+                : 'border-[#141413]/15 bg-gradient-to-l from-[#2A0E0A] via-[#7C1910] to-[#B52815] text-white'
+            )}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="inline-flex items-center gap-1 rounded-full bg-[#FFB020] px-2.5 py-0.5 text-[10px] font-black text-[#1D0B09]">
+                <Sparkle size={11} weight="fill" />
+                <span>جديد · كاملة أو نص بنص 🌓</span>
+              </div>
+              <h3 className="mt-1.5 m-0 text-[16px] font-black leading-snug text-white">
+                {pizzaBuilder?.titleAr || 'اصنع بيتزتك عالحطب'}
+              </h3>
+              <p className="mt-0.5 m-0 text-[11.5px] leading-relaxed text-white/85">
+                {pizzaBuilder?.subtitleAr ||
+                  'اختار الحجم والعجينة والصوص ورتّب إضافاتك كاملة أو نص بنص قدّام عينك!'}
+              </p>
+              <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-extrabold text-[#FFB020] ring-1 ring-white/15">
+                <span>ابتداءً من {formatIQD(minPizzaPrice)}</span>
+                <span>·</span>
+                <span>صمّم بيتزتك الآن ←</span>
+              </div>
+            </div>
+
+            <div className="relative grid h-20 w-20 shrink-0 place-items-center rounded-2xl bg-[#FFF7EE] ring-1 ring-white/25">
+              <img
+                src="/images/pizza/base-neapolitan.webp"
+                alt="اصنع بيتزتك عالحطب"
+                className="h-17 w-17 object-contain drop-shadow-[0_6px_8px_rgba(38,18,8,0.28)] transition-transform duration-300 group-hover:scale-110 group-hover:rotate-12"
+              />
+              <span className="absolute -bottom-1.5 rounded-full bg-[#FFB020] px-2 py-0.5 text-[9px] font-black text-[#1D0B09] shadow-sm">
+                نص بنص
+              </span>
+            </div>
+          </button>
+        )}
       </div>
     );
   };
@@ -3588,6 +3702,21 @@ export function CustomerStorefront({
                         <PencilSimple size={12} weight="bold" />
                         <span>تعديل التصميم</span>
                       </button>
+                    ) : entry.isCustomPizza ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPizzaEntry(entry);
+                          setPizzaBuilderOpen(true);
+                        }}
+                        className={cn(
+                          'inline-flex items-center gap-1 text-[11px] font-bold underline underline-offset-2 opacity-85 hover:opacity-100',
+                          isTwoGuys ? 'text-[#FFB020]' : 'text-[#C8281D]'
+                        )}
+                      >
+                        <PencilSimple size={12} weight="bold" />
+                        <span>تعديل التصميم</span>
+                      </button>
                     ) : entry.item.available &&
                       (getModifierGroupsForItem(entry.item).length > 0 ||
                         getAddonsForItem(entry.item).length > 0 ||
@@ -4403,6 +4532,29 @@ export function CustomerStorefront({
             onConfirm={(spec, qty) => {
               addCustomBurgerToCart(spec, qty, editingBuilderEntry?.key || null);
               setEditingBuilderEntry(null);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* ==================== LAZY INTERACTIVE PIZZA BUILDER ==================== */}
+      {canUsePizzaBuilder && pizzaBuilderOpen && (
+        <Suspense fallback={null}>
+          <PizzaBuilderSheet
+            open={pizzaBuilderOpen}
+            onOpenChange={(nextOpen) => {
+              setPizzaBuilderOpen(nextOpen);
+              if (!nextOpen) setEditingPizzaEntry(null);
+            }}
+            pizzaConfig={pizzaBuilder}
+            storeInfo={storeInfo}
+            styleVars={stageStyleVars}
+            initialSpec={editingPizzaEntry?.customPizza || null}
+            initialQty={editingPizzaEntry?.quantity || 1}
+            isEditing={Boolean(editingPizzaEntry)}
+            onConfirm={(spec, qty) => {
+              addCustomPizzaToCart(spec, qty, editingPizzaEntry?.key || null);
+              setEditingPizzaEntry(null);
             }}
           />
         </Suspense>

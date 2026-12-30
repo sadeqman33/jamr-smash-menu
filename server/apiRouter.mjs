@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
-import { PLAN_CATALOG, createStarterTenantSeed } from './seed.mjs';
+import { PLAN_CATALOG } from './seed.mjs';
+import { NICHE_TEMPLATE_CATALOG, buildTenantSeedFromTemplate } from './nicheTemplates.mjs';
 import {
   HEX_COLOR_RE,
+  OVERRIDABLE_BOOLEAN_FEATURES,
   SLUG_RE,
   VALID_BILLING_CYCLES,
   VALID_LOYALTY_REWARDS,
@@ -16,11 +18,14 @@ import {
   computeLoyaltyStatus,
   computeStats,
   evaluateCustomBurger,
+  evaluateCustomPizza,
   evaluatePromoCode,
+  evaluateTenantLifecycle,
   findNearbyCustomers,
   findNearestNeighborhood,
   fireMetaCapiPurchase,
-  getTenantFeatures,
+  getActivePlansCatalog,
+  getSuperSession,
   hashSecret,
   haversineKm,
   isSafeExternalWebhookUrl,
@@ -31,13 +36,23 @@ import {
   isTenantExpired,
   isValidIraqiMobile,
   normalizeBurgerBuilderConfig,
+  normalizePizzaBuilderConfig,
   normalizeIraqiPhone,
+  resolveEffectiveFeatures,
   resolveShortMapLink,
   sanitizeBootstrapPayload,
   sanitizePublicOrder,
+  sanitizePublicPlatform,
   sendWhatsappNotification,
   signSessionToken,
 } from './core.mjs';
+import {
+  appendAuditLog,
+  buildMetaCustomAudienceCsv,
+  computePlatformFinancials,
+  computeTenantIntelligence,
+  normalizeSuperState,
+} from './superAnalytics.mjs';
 
 const DEFAULT_TENANT_PIN = process.env.ADMIN_PASSWORD || '2026';
 const DEFAULT_SUPER_PASSWORD = process.env.SUPER_ADMIN_PASSWORD || 'ms2026';
@@ -125,44 +140,139 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       return sendJson(req, res, 200, { ok: true, db: Boolean(adapter.hasDb) });
     }
 
-    // 2. Public Platform Info + Custom Domain Lookup
+    // 2. Public Platform Info + Custom Domain Lookup (strictly sanitized — zero internal MS Group secrets!)
     if (req.method === 'GET' && pathname === '/api/platform') {
       const { platform } = await adapter.getPlatform();
       const host = String(req.headers.host || '').split(':')[0].toLowerCase();
       const hostTenantSlug = await adapter.findTenantSlugByDomain(host);
       return sendJson(req, res, 200, {
-        platform,
-        plans: PLAN_CATALOG,
+        platform: sanitizePublicPlatform(platform),
+        plans: getActivePlansCatalog(platform),
         demoSlug: 'jamr',
+        pizzaDemoSlug: 'forno',
         hostTenantSlug: hostTenantSlug || null,
       });
     }
 
-    // 3. Super Admin Routes
+    // 2b. Public Sales Lead Capture from Maazab Landing Page
+    if (req.method === 'POST' && pathname === '/api/leads') {
+      const body = await parseBody(req);
+      const restaurantName = String(body.restaurantName || '').trim().slice(0, 80);
+      const ownerName = String(body.ownerName || '').trim().slice(0, 60);
+      const phone = normalizeIraqiPhone(body.phone);
+      const cityArea = String(body.cityArea || 'بغداد').trim().slice(0, 60);
+      const niche = ['burger', 'shawarma', 'cafe', 'pizza', 'general'].includes(body.niche)
+        ? body.niche
+        : 'burger';
+      const desiredPlan = VALID_PLANS.includes(body.desiredPlan) ? body.desiredPlan : 'azeema';
+      const billingCycle = VALID_BILLING_CYCLES.includes(body.billingCycle) ? body.billingCycle : 'monthly';
+      const notes = String(body.notes || '').trim().slice(0, 300);
+
+      if (restaurantName.length < 2) {
+        return sendJson(req, res, 400, { error: 'يرجى إدخال اسم المطعم' });
+      }
+      if (!isValidIraqiMobile(phone)) {
+        return sendJson(req, res, 400, { error: 'يرجى إدخال رقم موبايل عراقي صحيح (07...)' });
+      }
+
+      const current = await adapter.getPlatform();
+      const superState = normalizeSuperState(current.superState);
+
+      const recentDup = superState.leads.find(
+        (l) => l.phone === phone && Date.now() - new Date(l.createdAt || 0).getTime() < 60_000
+      );
+      if (recentDup) {
+        return sendJson(req, res, 200, { ok: true, lead: recentDup, duplicate: true });
+      }
+
+      const lead = {
+        id: `lead-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+        restaurantName,
+        ownerName: ownerName || restaurantName,
+        phone,
+        cityArea,
+        niche,
+        desiredPlan,
+        billingCycle,
+        notes,
+        source: 'landing_form',
+        status: 'new',
+        convertedSlug: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      superState.leads.unshift(lead);
+      appendAuditLog(superState, {
+        actorName: 'صفحة الهبوط',
+        actorRole: 'system',
+        action: 'lead_created',
+        summaryAr: `طلب تجربة جديد من "${restaurantName}" (${cityArea} · ${phone})`,
+      });
+      await adapter.savePlatform({ superState });
+      return sendJson(req, res, 201, { ok: true, lead });
+    }
+
+    // 3. Super Admin Routes (Multi-Role RBAC: owner / sales / support)
     if (pathname.startsWith('/api/super/')) {
       const sub = pathname.slice('/api/super'.length);
 
       if (req.method === 'GET' && sub === '/session') {
-        return sendJson(req, res, 200, { authenticated: isSuperAuthenticated(req) });
+        return sendJson(req, res, 200, getSuperSession(req));
       }
 
       if (req.method === 'POST' && sub === '/login') {
         const body = await parseBody(req);
+        const username = String(body.username || '').trim().toLowerCase();
         const password = String(body.password || '').trim();
-        const { superPassHash } = await adapter.getPlatform();
-        const valid =
-          (superPassHash && hashSecret(password) === superPassHash) ||
-          (process.env.SUPER_ADMIN_PASSWORD && password === process.env.SUPER_ADMIN_PASSWORD) ||
-          (!superPassHash && password === DEFAULT_SUPER_PASSWORD);
-        if (!valid) {
-          return sendJson(req, res, 401, { error: 'كلمة المرور غير صحيحة' });
+        const { superPassHash, superState } = await adapter.getPlatform();
+        const st = normalizeSuperState(superState);
+
+        let authedRole = null;
+        let authedName = null;
+        let authedUser = null;
+
+        if (!username || username === 'owner' || username === 'admin') {
+          const validOwner =
+            (superPassHash && hashSecret(password) === superPassHash) ||
+            (process.env.SUPER_ADMIN_PASSWORD && password === process.env.SUPER_ADMIN_PASSWORD) ||
+            (!superPassHash && password === DEFAULT_SUPER_PASSWORD);
+          if (validOwner) {
+            authedRole = 'owner';
+            authedName = 'المالك (MS Group)';
+            authedUser = 'owner';
+          }
         }
+
+        if (!authedRole && username) {
+          const staff = st.staffAccounts.find(
+            (acc) => acc.active !== false && String(acc.username || '').toLowerCase() === username
+          );
+          if (staff && staff.passHash === hashSecret(password)) {
+            authedRole = ['owner', 'sales', 'support'].includes(staff.role) ? staff.role : 'support';
+            authedName = staff.nameAr || staff.username;
+            authedUser = staff.username;
+          }
+        }
+
+        if (!authedRole) {
+          return sendJson(req, res, 401, { error: 'اسم المستخدم أو كلمة المرور غير صحيحة' });
+        }
+
         const token = signSessionToken({
           role: 'super',
+          staffRole: authedRole,
+          staffName: authedName,
+          username: authedUser,
           exp: Date.now() + 1000 * 60 * 60 * 24 * 30,
         });
         const cookie = buildSessionCookie('maazab_super', token, 60 * 60 * 24 * 30, isSecureRequest(req));
-        return sendJson(req, res, 200, { ok: true }, { 'Set-Cookie': cookie });
+        return sendJson(
+          req,
+          res,
+          200,
+          { ok: true, staffRole: authedRole, staffName: authedName, username: authedUser },
+          { 'Set-Cookie': cookie }
+        );
       }
 
       if (req.method === 'POST' && sub === '/logout') {
@@ -170,30 +280,207 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         return sendJson(req, res, 200, { ok: true }, { 'Set-Cookie': cookie });
       }
 
-      if (!isSuperAuthenticated(req)) {
+      const superSess = getSuperSession(req);
+      if (!superSess.authenticated) {
         return sendJson(req, res, 401, { error: 'يرجى تسجيل الدخول للوحة Super Admin' });
       }
+      const isOwner = superSess.staffRole === 'owner';
+      const canSales = isOwner || superSess.staffRole === 'sales';
 
+      // 3.1 Master Overview (RBAC-filtered!)
       if (req.method === 'GET' && sub === '/overview') {
-        const { platform } = await adapter.getPlatform();
-        const tenants = await adapter.listTenantsWithMetrics();
+        const { platform, superState } = await adapter.getPlatform();
+        const st = normalizeSuperState(superState);
+        const rawTenants = await adapter.listTenantsWithMetrics();
+        const ordersByTenant = adapter.listAllOrdersByTenant
+          ? await adapter.listAllOrdersByTenant()
+          : {};
+
+        const tenants = rawTenants.map((t) => {
+          const tOrders = ordersByTenant[t.slug] || [];
+          const tData = t._tenantData || { storeInfo: t, settings: {}, branches: [], menu: [] };
+          const intel = computeTenantIntelligence({
+            meta: t,
+            data: tData,
+            orders: tOrders,
+            platform,
+            includeCustomerPii: false,
+          });
+          const { _tenantData, ...cleanTenant } = t;
+          return {
+            ...cleanTenant,
+            isExpired: intel.lifecycle.ordersBlocked,
+            lifecycle: intel.lifecycle,
+            activity: intel.activity,
+            rates: intel.rates,
+            periods: intel.periods,
+            monitoring: {
+              coveredAreasCount: intel.geographicRadar.coveredActive.length,
+              uncoveredNearbyCount: intel.geographicRadar.uncoveredOpportunities.length,
+              topCoveredAreas: intel.geographicRadar.coveredActive.slice(0, 3).map((a) => ({
+                nameAr: a.nameAr,
+                orders: a.orders,
+              })),
+              topOpportunities: intel.geographicRadar.uncoveredOpportunities.slice(0, 3).map((a) => ({
+                nameAr: a.nameAr,
+                distanceKm: a.distanceKm,
+              })),
+              uniqueCustomers: intel.customersIntel.uniqueCustomers,
+              repeatRatePct: intel.customersIntel.repeatRatePct,
+              vipCustomers: intel.customersIntel.vipCustomers,
+              bestPeakWindowAr: intel.peakHours.bestPeakWindowAr,
+              topDishNameAr: intel.topDishes[0]?.nameAr || '',
+            },
+          };
+        });
+
         const totals = tenants.reduce(
           (acc, t) => {
             acc.totalTenants += 1;
-            if (t.status === 'active' && !t.isExpired) acc.activeTenants += 1;
+            if (!t.lifecycle.ordersBlocked) acc.activeTenants += 1;
+            if (t.isTrial) acc.trialTenants += 1;
+            if (t.lifecycle.lifecycleState === 'grace_period') acc.graceTenants += 1;
+            if (t.lifecycle.lifecycleState === 'expiring_soon') acc.expiringSoonTenants += 1;
+            if (t.activity.status === 'dormant') acc.dormantTenants += 1;
             acc.totalOrders += t.orderCount || 0;
             acc.totalRevenue += t.revenue || 0;
+            acc.totalDeliveryOrders += t.periods?.allTime?.deliveryOrders || 0;
+            acc.totalCompletedOrders += t.periods?.allTime?.completedOrders || 0;
             return acc;
           },
-          { totalTenants: 0, activeTenants: 0, totalOrders: 0, totalRevenue: 0 }
+          {
+            totalTenants: 0,
+            activeTenants: 0,
+            trialTenants: 0,
+            graceTenants: 0,
+            expiringSoonTenants: 0,
+            dormantTenants: 0,
+            totalOrders: 0,
+            totalRevenue: 0,
+            totalDeliveryOrders: 0,
+            totalCompletedOrders: 0,
+          }
         );
-        return sendJson(req, res, 200, { platform, plans: PLAN_CATALOG, tenants, totals });
+
+        const financials = isOwner
+          ? computePlatformFinancials({ tenants, superState: st, platform })
+          : null;
+
+        return sendJson(req, res, 200, {
+          session: superSess,
+          platform: isOwner ? platform : sanitizePublicPlatform(platform),
+          plans: getActivePlansCatalog(platform),
+          nicheTemplates: NICHE_TEMPLATE_CATALOG,
+          tenants,
+          totals,
+          financials,
+          billingLedger: isOwner ? st.billingLedger : [],
+          posDevices: isOwner ? st.posDevices : [],
+          leads: canSales ? st.leads : [],
+          staffAccounts: isOwner
+            ? st.staffAccounts.map(({ passHash, ...safe }) => safe)
+            : [],
+          auditLogs: isOwner ? st.auditLogs : st.auditLogs.filter((a) => !a.isFinancial),
+        });
       }
 
+      // 3.2 Deep Per-Tenant Monitoring, Geographic Ad Radar & Customer Intel
+      const intelMatch = sub.match(/^\/tenants\/([a-z0-9-]+)\/intelligence$/i);
+      if (req.method === 'GET' && intelMatch) {
+        const slug = intelMatch[1].toLowerCase();
+        const found = await adapter.getTenant(slug);
+        if (!found) return sendJson(req, res, 404, { error: 'المطعم غير موجود' });
+        const { platform } = await adapter.getPlatform();
+        const orders = await adapter.listOrders(slug);
+        const intel = computeTenantIntelligence({
+          meta: found.meta,
+          data: found.data,
+          orders,
+          platform,
+          includeCustomerPii: isOwner,
+        });
+        return sendJson(req, res, 200, { intelligence: intel });
+      }
+
+      // 3.3 Meta / TikTok Custom Audience CSV Export (OWNER ONLY!)
+      const audMatch = sub.match(/^\/tenants\/([a-z0-9-]+)\/audience\.csv$/i);
+      if (req.method === 'GET' && audMatch) {
+        if (!isOwner) {
+          return sendJson(req, res, 403, { error: 'تصدير أرقام الزبائن مخصّص للمالك (Owner) فقط' });
+        }
+        const slug = audMatch[1].toLowerCase();
+        const found = await adapter.getTenant(slug);
+        if (!found) return sendJson(req, res, 404, { error: 'المطعم غير موجود' });
+        const orders = await adapter.listOrders(slug);
+        const csv = buildMetaCustomAudienceCsv(orders);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="maazab-${slug}-meta-audience.csv"`);
+        setCorsHeaders(req, res);
+        res.end(csv);
+        return;
+      }
+
+      // 3.4 Single Tenant Export JSON (OWNER ONLY!)
+      const expMatch = sub.match(/^\/tenants\/([a-z0-9-]+)\/export$/i);
+      if (req.method === 'GET' && expMatch) {
+        if (!isOwner) {
+          return sendJson(req, res, 403, { error: 'صلاحية المالك (Owner) فقط' });
+        }
+        const slug = expMatch[1].toLowerCase();
+        const found = await adapter.getTenant(slug);
+        if (!found) return sendJson(req, res, 404, { error: 'المطعم غير موجود' });
+        const orders = await adapter.listOrders(slug);
+        const { adminPinHash, ...safeMeta } = found.meta;
+        const payload = { exportedAt: new Date().toISOString(), meta: safeMeta, data: found.data, orders };
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="maazab-${slug}-backup.json"`);
+        setCorsHeaders(req, res);
+        res.end(JSON.stringify(payload, null, 2));
+        return;
+      }
+
+      // 3.5 Full Platform JSON Backup (OWNER ONLY!)
+      if (req.method === 'GET' && sub === '/backup') {
+        if (!isOwner) {
+          return sendJson(req, res, 403, { error: 'النسخ الاحتياطي الشامل مخصّص للمالك (Owner) فقط' });
+        }
+        const { platform, superState } = await adapter.getPlatform();
+        const st = normalizeSuperState(superState);
+        const rawTenants = await adapter.listTenantsWithMetrics();
+        const ordersByTenant = adapter.listAllOrdersByTenant
+          ? await adapter.listAllOrdersByTenant()
+          : {};
+        const backup = {
+          exportedAt: new Date().toISOString(),
+          platform,
+          superState: {
+            ...st,
+            staffAccounts: st.staffAccounts.map(({ passHash, ...safe }) => safe),
+          },
+          tenants: rawTenants.map(({ _tenantData, ...meta }) => ({ meta, data: _tenantData })),
+          ordersByTenant,
+        };
+        const dateTag = new Date().toISOString().slice(0, 10);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="maazab-full-backup-${dateTag}.json"`);
+        setCorsHeaders(req, res);
+        res.end(JSON.stringify(backup, null, 2));
+        return;
+      }
+
+      // 3.6 Update Platform Config & Broadcast Banner (OWNER ONLY!)
       if (req.method === 'PATCH' && sub === '/platform') {
+        if (!isOwner) {
+          return sendJson(req, res, 403, { error: 'تعديل إعدادات المنصة مخصّص للمالك (Owner) فقط' });
+        }
         const body = await parseBody(req);
         const current = await adapter.getPlatform();
         const nextPlatform = { ...current.platform };
+        const st = normalizeSuperState(current.superState);
+
         for (const key of ['nameAr', 'nameEn', 'parentBrand', 'tagline', 'salesPhone', 'salesWhatsapp']) {
           if (typeof body[key] === 'string' && body[key].trim()) {
             nextPlatform[key] = body[key].trim();
@@ -202,15 +489,74 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         if (body.posHardwarePrice !== undefined && Number.isFinite(Number(body.posHardwarePrice))) {
           nextPlatform.posHardwarePrice = Math.max(0, Math.round(Number(body.posHardwarePrice)));
         }
+        if (body.posHardwareCost !== undefined && Number.isFinite(Number(body.posHardwareCost))) {
+          nextPlatform.posHardwareCost = Math.max(0, Math.round(Number(body.posHardwareCost)));
+        }
+        if (body.gracePeriodDays !== undefined && Number.isFinite(Number(body.gracePeriodDays))) {
+          nextPlatform.gracePeriodDays = Math.max(0, Math.min(30, Math.round(Number(body.gracePeriodDays))));
+        }
+        if (body.defaultTrialDays !== undefined && Number.isFinite(Number(body.defaultTrialDays))) {
+          nextPlatform.defaultTrialDays = Math.max(1, Math.min(60, Math.round(Number(body.defaultTrialDays))));
+        }
+        if (body.broadcastBanner && typeof body.broadcastBanner === 'object') {
+          const b = body.broadcastBanner;
+          nextPlatform.broadcastBanner = {
+            enabled: Boolean(b.enabled),
+            titleAr: String(b.titleAr || '').trim().slice(0, 90),
+            bodyAr: String(b.bodyAr || '').trim().slice(0, 260),
+            targetPlan: ['all', ...VALID_PLANS].includes(b.targetPlan) ? b.targetPlan : 'all',
+            ctaLabelAr: String(b.ctaLabelAr || '').trim().slice(0, 40),
+            ctaWhatsappText: String(b.ctaWhatsappText || '').trim().slice(0, 200),
+            updatedAt: new Date().toISOString(),
+          };
+        }
+
         let nextHash = current.superPassHash;
         if (typeof body.newSuperPassword === 'string' && body.newSuperPassword.trim().length >= 4) {
           nextHash = hashSecret(body.newSuperPassword.trim());
         }
-        await adapter.savePlatform({ platform: nextPlatform, superPassHash: nextHash });
+        appendAuditLog(st, {
+          actorName: superSess.staffName,
+          actorRole: superSess.staffRole,
+          action: 'platform_updated',
+          summaryAr: body.broadcastBanner
+            ? `تحديث التعميم المركزي للمطاعم (${nextPlatform.broadcastBanner?.enabled ? 'مفعّل' : 'مغلق'})`
+            : 'تحديث إعدادات منصة مَعزَب وأرقام المبيعات',
+        });
+        await adapter.savePlatform({ platform: nextPlatform, superPassHash: nextHash, superState: st });
         return sendJson(req, res, 200, { platform: nextPlatform });
       }
 
+      // 3.7 Dynamic Plans Catalog Editor (OWNER ONLY!)
+      if (req.method === 'PATCH' && sub === '/plans') {
+        if (!isOwner) {
+          return sendJson(req, res, 403, { error: 'تعديل أسعار ومميزات الباقات مخصّص للمالك (Owner) فقط' });
+        }
+        const body = await parseBody(req);
+        const current = await adapter.getPlatform();
+        const nextPlatform = { ...current.platform };
+        const st = normalizeSuperState(current.superState);
+
+        if (body.reset === true) {
+          nextPlatform.plansCatalog = null;
+        } else if (Array.isArray(body.plans)) {
+          nextPlatform.plansCatalog = getActivePlansCatalog({ plansCatalog: body.plans });
+        }
+        appendAuditLog(st, {
+          actorName: superSess.staffName,
+          actorRole: superSess.staffRole,
+          action: 'plans_updated',
+          summaryAr: body.reset ? 'استعادة أسعار الباقات الافتراضية' : 'تحديث أسعار ومميزات الباقات بصفحة الهبوط',
+        });
+        await adapter.savePlatform({ platform: nextPlatform, superState: st });
+        return sendJson(req, res, 200, { plans: getActivePlansCatalog(nextPlatform) });
+      }
+
+      // 3.8 Create New Restaurant (Paid or Trial + 5 Niche Templates + Clone + Optional Initial Payment)
       if (req.method === 'POST' && sub === '/tenants') {
+        if (!canSales) {
+          return sendJson(req, res, 403, { error: 'صلاحية إنشاء مطعم متاحة للمالك والمبيعات فقط' });
+        }
         const body = await parseBody(req);
         const slug = String(body.slug || '').trim().toLowerCase();
         if (!SLUG_RE.test(slug)) {
@@ -225,19 +571,31 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
         const nameAr = String(body.nameAr || '').trim();
         if (!nameAr) return sendJson(req, res, 400, { error: 'يرجى إدخال اسم المطعم' });
 
+        const current = await adapter.getPlatform();
+        const { platform } = current;
+        const st = normalizeSuperState(current.superState);
+
         const plan = VALID_PLANS.includes(body.plan) ? body.plan : 'dhiyafa';
-        const billingCycle =
-          plan === 'signature'
-            ? 'lifetime'
-            : VALID_BILLING_CYCLES.includes(body.billingCycle)
-            ? body.billingCycle
-            : 'monthly';
+        const isTrial = !isOwner ? true : Boolean(body.isTrial);
+        const trialDays = Math.max(
+          1,
+          Math.min(60, Math.round(Number(body.trialDays || platform.defaultTrialDays || 7)))
+        );
+        const billingCycle = isTrial
+          ? 'monthly'
+          : plan === 'signature'
+          ? 'lifetime'
+          : VALID_BILLING_CYCLES.includes(body.billingCycle)
+          ? body.billingCycle
+          : 'monthly';
 
         let expiresAt = null;
-        if (billingCycle === 'monthly') {
-          expiresAt = body.expiresAt || new Date(Date.now() + 1000 * 60 * 60 * 24 * 30).toISOString();
+        if (isTrial) {
+          expiresAt = new Date(Date.now() + trialDays * 86400 * 1000).toISOString();
+        } else if (billingCycle === 'monthly') {
+          expiresAt = body.expiresAt || new Date(Date.now() + 30 * 86400 * 1000).toISOString();
         } else if (billingCycle === 'annual') {
-          expiresAt = body.expiresAt || new Date(Date.now() + 1000 * 60 * 60 * 24 * 365).toISOString();
+          expiresAt = body.expiresAt || new Date(Date.now() + 365 * 86400 * 1000).toISOString();
         }
 
         const adminPin = String(body.adminPin || '2026').trim();
@@ -245,14 +603,34 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
           return sendJson(req, res, 400, { error: 'الرمز السري للمطعم يجب أن لا يقل عن 4 خانات' });
         }
 
-        const data = createStarterTenantSeed({
+        const templateId = String(body.templateId || body.niche || 'burger').trim();
+        let sourceTenantData = null;
+        if (templateId.startsWith('clone:')) {
+          const srcSlug = templateId.slice('clone:'.length).trim().toLowerCase();
+          const src = await adapter.getTenant(srcSlug);
+          if (src) sourceTenantData = src.data;
+        }
+
+        const data = buildTenantSeedFromTemplate({
+          templateId,
           slug,
           nameAr,
           nameEn: body.nameEn || slug,
           theme: body.theme || 'clean',
           phonePrimary: body.phonePrimary || '07700000000',
-          addressShort: body.addressShort || 'بغداد',
+          addressShort: body.addressShort || body.cityArea || 'بغداد',
+          sourceTenantData,
         });
+
+        const cleanOverrides = {};
+        if (isOwner && body.featureOverrides && typeof body.featureOverrides === 'object') {
+          for (const k of OVERRIDABLE_BOOLEAN_FEATURES) {
+            if (typeof body.featureOverrides[k] === 'boolean') cleanOverrides[k] = body.featureOverrides[k];
+          }
+          if (Number.isFinite(Number(body.featureOverrides.maxBranches))) {
+            cleanOverrides.maxBranches = Math.max(1, Math.min(25, Math.round(Number(body.featureOverrides.maxBranches))));
+          }
+        }
 
         const meta = {
           slug,
@@ -260,10 +638,99 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
           plan,
           billingCycle,
           status: 'active',
+          isTrial,
+          niche: templateId.startsWith('clone:') ? 'burger' : templateId,
+          ownerName: String(body.ownerName || '').trim().slice(0, 60),
+          cityArea: String(body.cityArea || body.addressShort || 'بغداد').trim().slice(0, 60),
+          internalNotes: String(body.internalNotes || '').trim().slice(0, 300),
+          customContractPrice:
+            isOwner && body.customContractPrice && Number.isFinite(Number(body.customContractPrice))
+              ? Math.max(0, Math.round(Number(body.customContractPrice)))
+              : null,
+          featureOverrides: cleanOverrides,
           expiresAt,
           adminPinHash: hashSecret(adminPin),
+          createdAt: new Date().toISOString(),
+          createdBy: superSess.staffName,
         };
         await adapter.createTenant(meta, data);
+
+        if (body.leadId) {
+          const lead = st.leads.find((l) => l.id === body.leadId);
+          if (lead) {
+            lead.convertedSlug = slug;
+            lead.status = isTrial ? 'demo_sent' : 'won';
+            lead.updatedAt = new Date().toISOString();
+          }
+        }
+
+        let createdReceipt = null;
+        if (isOwner && !isTrial && body.initialPayment?.record && Number(body.initialPayment.amount) > 0) {
+          const pay = body.initialPayment;
+          const receiptCode = `MZ-${st.nextReceiptSeq++}`;
+          const posCost = pay.includePosDevice
+            ? Math.max(0, Math.round(Number(pay.posUnitCost ?? platform.posHardwareCost ?? 150000)))
+            : 0;
+          createdReceipt = {
+            id: `pay-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+            receiptCode,
+            tenantSlug: slug,
+            tenantNameAr: nameAr,
+            type: plan === 'signature' ? 'ownership' : 'subscription',
+            plan,
+            billingCycle,
+            amount: Math.max(0, Math.round(Number(pay.amount))),
+            paymentMethod: ['cash', 'zaincash', 'qicard', 'fib', 'transfer'].includes(pay.paymentMethod)
+              ? pay.paymentMethod
+              : 'cash',
+            posDeviceIncluded: Boolean(pay.includePosDevice),
+            posCostDeducted: posCost,
+            extendDays: billingCycle === 'annual' ? 365 : billingCycle === 'monthly' ? 30 : 0,
+            expiresAtAfter: expiresAt,
+            notes: String(pay.notes || 'تفعيل اشتراك جديد').slice(0, 200),
+            createdBy: superSess.staffName,
+            createdAt: new Date().toISOString(),
+          };
+          st.billingLedger.unshift(createdReceipt);
+          if (pay.includePosDevice) {
+            st.posDevices.unshift({
+              id: `pos-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+              serial: String(pay.posSerial || `POS-${st.posDevices.length + 101}`).trim().slice(0, 40),
+              model: String(pay.posModel || 'Maazab POS 58mm').trim().slice(0, 50),
+              tenantSlug: slug,
+              tenantNameAr: nameAr,
+              deliveryType:
+                plan === 'signature'
+                  ? 'included_ownership'
+                  : plan === 'diwan' && billingCycle === 'annual'
+                  ? 'gifted_annual'
+                  : 'sold_standalone',
+              salePrice:
+                plan === 'diwan' && billingCycle === 'annual'
+                  ? 0
+                  : Number(platform.posHardwarePrice || 250000),
+              unitCost: posCost,
+              status: 'delivered',
+              deliveredAt: new Date().toISOString(),
+              createdAt: new Date().toISOString(),
+              notes: `مربوط بالوصل #${receiptCode}`,
+            });
+          }
+        }
+
+        appendAuditLog(st, {
+          actorName: superSess.staffName,
+          actorRole: superSess.staffRole,
+          action: 'tenant_created',
+          targetSlug: slug,
+          summaryAr: isTrial
+            ? `إنشاء حساب تجريبي (${trialDays} أيام) لمطعم "${nameAr}" بقالب ${templateId}`
+            : `إنشاء وتفعيل مطعم "${nameAr}" (${plan} · ${billingCycle})`,
+          isFinancial: Boolean(createdReceipt),
+        });
+        await adapter.savePlatform({ superState: st });
+
+        const lifecycle = evaluateTenantLifecycle(meta, platform);
         return sendJson(req, res, 201, {
           tenant: {
             ...meta,
@@ -271,57 +738,473 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
             nameAr: data.storeInfo.nameAr,
             nameEn: data.storeInfo.nameEn,
             theme: data.settings.theme,
-            isExpired: isTenantExpired(meta),
+            isExpired: lifecycle.ordersBlocked,
+            lifecycle,
           },
+          receipt: createdReceipt,
         });
       }
 
+      // 3.9 Patch / Delete Tenant
       const tenantMatch = sub.match(/^\/tenants\/([a-z0-9-]+)$/i);
       if (req.method === 'PATCH' && tenantMatch) {
         const slug = tenantMatch[1].toLowerCase();
         const found = await adapter.getTenant(slug);
         if (!found) return sendJson(req, res, 404, { error: 'المطعم غير موجود' });
         const body = await parseBody(req);
+        const current = await adapter.getPlatform();
+        const { platform } = current;
+        const st = normalizeSuperState(current.superState);
         const nextMeta = { ...found.meta };
+        const changes = [];
 
-        if (VALID_PLANS.includes(body.plan)) nextMeta.plan = body.plan;
-        if (VALID_BILLING_CYCLES.includes(body.billingCycle)) nextMeta.billingCycle = body.billingCycle;
-        if (nextMeta.plan === 'signature') {
-          nextMeta.billingCycle = 'lifetime';
-          nextMeta.expiresAt = null;
+        if (isOwner) {
+          if (VALID_PLANS.includes(body.plan) && body.plan !== nextMeta.plan) {
+            nextMeta.plan = body.plan;
+            changes.push(`الباقة -> ${body.plan}`);
+          }
+          if (VALID_BILLING_CYCLES.includes(body.billingCycle)) nextMeta.billingCycle = body.billingCycle;
+          if (nextMeta.plan === 'signature') {
+            nextMeta.billingCycle = 'lifetime';
+            nextMeta.expiresAt = null;
+            nextMeta.isTrial = false;
+          }
+          if (typeof body.isTrial === 'boolean') nextMeta.isTrial = body.isTrial;
+          if (['active', 'suspended'].includes(body.status) && body.status !== nextMeta.status) {
+            nextMeta.status = body.status;
+            changes.push(body.status === 'suspended' ? 'إيقاف المطعم' : 'تفعيل المطعم');
+          }
+          if (body.expiresAt !== undefined) nextMeta.expiresAt = body.expiresAt || null;
+          if (body.extendDays && Number.isFinite(Number(body.extendDays))) {
+            const baseTs = Math.max(
+              Date.now(),
+              nextMeta.expiresAt ? new Date(nextMeta.expiresAt).getTime() : Date.now()
+            );
+            nextMeta.expiresAt = new Date(baseTs + Number(body.extendDays) * 86400 * 1000).toISOString();
+            if (nextMeta.billingCycle === 'lifetime') nextMeta.billingCycle = 'monthly';
+            changes.push(`تمديد ${body.extendDays} يوم`);
+          }
+          if (body.customContractPrice !== undefined) {
+            nextMeta.customContractPrice =
+              body.customContractPrice === null || body.customContractPrice === ''
+                ? null
+                : Math.max(0, Math.round(Number(body.customContractPrice) || 0));
+          }
+          if (body.featureOverrides !== undefined && typeof body.featureOverrides === 'object') {
+            if (body.featureOverrides === null) {
+              nextMeta.featureOverrides = {};
+              changes.push('تصفير استثناءات الميزات');
+            } else {
+              const clean = {};
+              for (const k of OVERRIDABLE_BOOLEAN_FEATURES) {
+                if (typeof body.featureOverrides[k] === 'boolean') clean[k] = body.featureOverrides[k];
+              }
+              if (
+                body.featureOverrides.maxBranches !== undefined &&
+                body.featureOverrides.maxBranches !== '' &&
+                Number.isFinite(Number(body.featureOverrides.maxBranches))
+              ) {
+                clean.maxBranches = Math.max(1, Math.min(25, Math.round(Number(body.featureOverrides.maxBranches))));
+              }
+              nextMeta.featureOverrides = clean;
+              changes.push('تحديث استثناءات الميزات');
+            }
+          }
         }
-        if (['active', 'suspended'].includes(body.status)) nextMeta.status = body.status;
-        if (body.customDomain !== undefined) {
-          nextMeta.customDomain = String(body.customDomain || '').trim().toLowerCase();
+
+        if (canSales) {
+          if (body.customDomain !== undefined) {
+            nextMeta.customDomain = String(body.customDomain || '').trim().toLowerCase();
+          }
+          if (typeof body.ownerName === 'string') nextMeta.ownerName = body.ownerName.trim().slice(0, 60);
+          if (typeof body.cityArea === 'string') nextMeta.cityArea = body.cityArea.trim().slice(0, 60);
         }
-        if (body.expiresAt !== undefined) {
-          nextMeta.expiresAt = body.expiresAt || null;
-        }
-        if (body.extendDays && Number.isFinite(Number(body.extendDays))) {
-          const baseTs = Math.max(
-            Date.now(),
-            nextMeta.expiresAt ? new Date(nextMeta.expiresAt).getTime() : Date.now()
-          );
-          nextMeta.expiresAt = new Date(baseTs + Number(body.extendDays) * 86400 * 1000).toISOString();
-          if (nextMeta.billingCycle === 'lifetime') nextMeta.billingCycle = 'monthly';
+
+        if (typeof body.internalNotes === 'string') {
+          nextMeta.internalNotes = body.internalNotes.trim().slice(0, 300);
         }
         if (typeof body.resetAdminPin === 'string' && body.resetAdminPin.trim().length >= 4) {
           nextMeta.adminPinHash = hashSecret(body.resetAdminPin.trim());
+          changes.push('تحديث رمز الـ PIN');
         }
 
         await adapter.saveTenantMeta(slug, nextMeta);
+        if (changes.length) {
+          appendAuditLog(st, {
+            actorName: superSess.staffName,
+            actorRole: superSess.staffRole,
+            action: 'tenant_updated',
+            targetSlug: slug,
+            summaryAr: `تعديل "${found.data.storeInfo.nameAr}": ${changes.join(' · ')}`,
+          });
+          await adapter.savePlatform({ superState: st });
+        }
+
+        const lifecycle = evaluateTenantLifecycle(nextMeta, platform);
         return sendJson(req, res, 200, {
-          tenant: { ...nextMeta, adminPinHash: undefined, isExpired: isTenantExpired(nextMeta) },
+          tenant: { ...nextMeta, adminPinHash: undefined, isExpired: lifecycle.ordersBlocked, lifecycle },
         });
       }
 
       if (req.method === 'DELETE' && tenantMatch) {
-        const slug = tenantMatch[1].toLowerCase();
-        if (slug === 'jamr') {
-          return sendJson(req, res, 400, { error: 'لا يمكن حذف المطعم النموذجي الافتراضي (jamr)' });
+        if (!isOwner) {
+          return sendJson(req, res, 403, { error: 'حذف المطاعم مخصّص للمالك (Owner) فقط' });
         }
+        const slug = tenantMatch[1].toLowerCase();
+        if (slug === 'jamr' || slug === 'forno') {
+          return sendJson(req, res, 400, { error: 'لا يمكن حذف المطعم النموذجي الافتراضي' });
+        }
+        const found = await adapter.getTenant(slug);
         const ok = await adapter.deleteTenant(slug);
         if (!ok) return sendJson(req, res, 404, { error: 'المطعم غير موجود' });
+        const current = await adapter.getPlatform();
+        const st = normalizeSuperState(current.superState);
+        appendAuditLog(st, {
+          actorName: superSess.staffName,
+          actorRole: superSess.staffRole,
+          action: 'tenant_deleted',
+          targetSlug: slug,
+          summaryAr: `حذف مطعم "${found?.data?.storeInfo?.nameAr || slug}" (/s/${slug}) نهائياً`,
+        });
+        await adapter.savePlatform({ superState: st });
+        return sendJson(req, res, 200, { ok: true });
+      }
+
+      // 3.10 Financial Ledger & Smart Renewal / Collection (OWNER ONLY!)
+      if (req.method === 'POST' && sub === '/payments') {
+        if (!isOwner) {
+          return sendJson(req, res, 403, { error: 'السجل المالي وتحصيل الدفعات مخصّص للمالك فقط' });
+        }
+        const body = await parseBody(req);
+        const type = ['subscription', 'ownership', 'pos_sale', 'expense'].includes(body.type)
+          ? body.type
+          : 'subscription';
+        const amount = Math.max(0, Math.round(Number(body.amount) || 0));
+        if (amount <= 0) {
+          return sendJson(req, res, 400, { error: 'يرجى إدخال مبلغ صحيح أكبر من صفر' });
+        }
+        const paymentMethod = ['cash', 'zaincash', 'qicard', 'fib', 'transfer'].includes(body.paymentMethod)
+          ? body.paymentMethod
+          : 'cash';
+
+        const current = await adapter.getPlatform();
+        const { platform } = current;
+        const st = normalizeSuperState(current.superState);
+        const tenantSlug = String(body.tenantSlug || '').trim().toLowerCase() || null;
+        let tenantRec = tenantSlug ? await adapter.getTenant(tenantSlug) : null;
+        const tenantNameAr = String(body.tenantNameAr || tenantRec?.data?.storeInfo?.nameAr || (type === 'expense' ? 'مصروف تشغيلي' : 'عام')).trim();
+        let expiresAtAfter = tenantRec?.meta?.expiresAt || null;
+        const extendDays = Math.max(0, Math.round(Number(body.extendDays) || 0));
+
+        if (tenantRec && type !== 'expense') {
+          const nextMeta = { ...tenantRec.meta };
+          if (VALID_PLANS.includes(body.plan)) nextMeta.plan = body.plan;
+          if (VALID_BILLING_CYCLES.includes(body.billingCycle)) nextMeta.billingCycle = body.billingCycle;
+          if (type === 'ownership' || nextMeta.plan === 'signature') {
+            nextMeta.plan = 'signature';
+            nextMeta.billingCycle = 'lifetime';
+            nextMeta.expiresAt = null;
+            nextMeta.isTrial = false;
+            nextMeta.status = 'active';
+            nextMeta.customContractPrice = amount;
+          } else if (extendDays > 0) {
+            const baseTs = nextMeta.isTrial
+              ? Date.now()
+              : Math.max(Date.now(), nextMeta.expiresAt ? new Date(nextMeta.expiresAt).getTime() : Date.now());
+            nextMeta.expiresAt = new Date(baseTs + extendDays * 86400 * 1000).toISOString();
+            nextMeta.isTrial = false;
+            nextMeta.status = 'active';
+            if (extendDays >= 360) nextMeta.billingCycle = 'annual';
+            else if (nextMeta.billingCycle === 'lifetime') nextMeta.billingCycle = 'monthly';
+          }
+          expiresAtAfter = nextMeta.expiresAt;
+          await adapter.saveTenantMeta(tenantSlug, nextMeta);
+          tenantRec = { ...tenantRec, meta: nextMeta };
+        }
+
+        const receiptCode = `MZ-${st.nextReceiptSeq++}`;
+        const includePosDevice = Boolean(body.includePosDevice || type === 'pos_sale');
+        const posCostDeducted = includePosDevice
+          ? Math.max(0, Math.round(Number(body.posUnitCost ?? platform.posHardwareCost ?? 150000)))
+          : 0;
+
+        const entry = {
+          id: `pay-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+          receiptCode,
+          tenantSlug,
+          tenantNameAr,
+          type,
+          plan: body.plan || tenantRec?.meta?.plan || '',
+          billingCycle: body.billingCycle || tenantRec?.meta?.billingCycle || '',
+          amount,
+          paymentMethod,
+          posDeviceIncluded: includePosDevice,
+          posCostDeducted,
+          extendDays,
+          expiresAtAfter,
+          notes: String(body.notes || '').trim().slice(0, 240),
+          createdBy: superSess.staffName,
+          createdAt: new Date().toISOString(),
+        };
+        st.billingLedger.unshift(entry);
+
+        let createdPos = null;
+        if (includePosDevice && type !== 'expense') {
+          const deliveryType =
+            type === 'pos_sale'
+              ? 'sold_standalone'
+              : type === 'ownership'
+              ? 'included_ownership'
+              : entry.plan === 'diwan' && (entry.billingCycle === 'annual' || extendDays >= 360)
+              ? 'gifted_annual'
+              : 'sold_standalone';
+          createdPos = {
+            id: `pos-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+            serial: String(body.posSerial || `POS-${st.posDevices.length + 101}`).trim().slice(0, 40),
+            model: String(body.posModel || 'Maazab POS 58mm').trim().slice(0, 50),
+            tenantSlug: tenantSlug || '',
+            tenantNameAr,
+            deliveryType,
+            salePrice: type === 'pos_sale' ? amount : deliveryType === 'gifted_annual' ? 0 : Number(platform.posHardwarePrice || 250000),
+            unitCost: posCostDeducted,
+            status: 'delivered',
+            deliveredAt: new Date().toISOString(),
+            createdAt: new Date().toISOString(),
+            notes: `مربوط بالوصل #${receiptCode}`,
+          };
+          st.posDevices.unshift(createdPos);
+        }
+
+        appendAuditLog(st, {
+          actorName: superSess.staffName,
+          actorRole: superSess.staffRole,
+          action: 'payment_recorded',
+          targetSlug: tenantSlug,
+          summaryAr:
+            type === 'expense'
+              ? `تسجيل مصروف تشغيلي ${amount.toLocaleString('en-US')} د.ع (${entry.notes || 'عام'})`
+              : `تحصيل ${amount.toLocaleString('en-US')} د.ع (${paymentMethod}) من "${tenantNameAr}" — وصل #${receiptCode}${includePosDevice ? ' + جهاز POS' : ''}`,
+          isFinancial: true,
+        });
+        await adapter.savePlatform({ superState: st });
+        return sendJson(req, res, 201, { entry, posDevice: createdPos, receiptCode });
+      }
+
+      const payDelMatch = sub.match(/^\/payments\/([a-z0-9-]+)$/i);
+      if (req.method === 'DELETE' && payDelMatch) {
+        if (!isOwner) return sendJson(req, res, 403, { error: 'صلاحية المالك فقط' });
+        const id = payDelMatch[1];
+        const current = await adapter.getPlatform();
+        const st = normalizeSuperState(current.superState);
+        const before = st.billingLedger.length;
+        st.billingLedger = st.billingLedger.filter((p) => p.id !== id);
+        if (st.billingLedger.length === before) return sendJson(req, res, 404, { error: 'السجل غير موجود' });
+        await adapter.savePlatform({ superState: st });
+        return sendJson(req, res, 200, { ok: true });
+      }
+
+      // 3.11 POS Hardware Inventory CRUD (OWNER ONLY!)
+      if (req.method === 'POST' && sub === '/pos-devices') {
+        if (!isOwner) return sendJson(req, res, 403, { error: 'إدارة أجهزة POS مخصّصة للمالك فقط' });
+        const body = await parseBody(req);
+        const current = await adapter.getPlatform();
+        const st = normalizeSuperState(current.superState);
+        const dev = {
+          id: `pos-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+          serial: String(body.serial || `POS-${st.posDevices.length + 101}`).trim().slice(0, 40),
+          model: String(body.model || 'Maazab POS 58mm').trim().slice(0, 60),
+          tenantSlug: String(body.tenantSlug || '').trim().toLowerCase(),
+          tenantNameAr: String(body.tenantNameAr || '').trim().slice(0, 80),
+          deliveryType: ['gifted_annual', 'sold_standalone', 'included_ownership', 'in_stock'].includes(body.deliveryType)
+            ? body.deliveryType
+            : 'in_stock',
+          salePrice: Math.max(0, Math.round(Number(body.salePrice || 0))),
+          unitCost: Math.max(0, Math.round(Number(body.unitCost ?? current.platform.posHardwareCost ?? 150000))),
+          status: ['delivered', 'in_stock', 'maintenance'].includes(body.status)
+            ? body.status
+            : body.deliveryType === 'in_stock'
+            ? 'in_stock'
+            : 'delivered',
+          deliveredAt: body.deliveryType === 'in_stock' ? null : new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+          notes: String(body.notes || '').trim().slice(0, 200),
+        };
+        st.posDevices.unshift(dev);
+        appendAuditLog(st, {
+          actorName: superSess.staffName,
+          actorRole: superSess.staffRole,
+          action: 'pos_added',
+          targetSlug: dev.tenantSlug || null,
+          summaryAr: `تسجيل جهاز POS (${dev.serial}) — ${dev.deliveryType}`,
+          isFinancial: true,
+        });
+        await adapter.savePlatform({ superState: st });
+        return sendJson(req, res, 201, { device: dev });
+      }
+
+      const posMatch = sub.match(/^\/pos-devices\/([a-z0-9-]+)$/i);
+      if (req.method === 'PATCH' && posMatch) {
+        if (!isOwner) return sendJson(req, res, 403, { error: 'صلاحية المالك فقط' });
+        const id = posMatch[1];
+        const body = await parseBody(req);
+        const current = await adapter.getPlatform();
+        const st = normalizeSuperState(current.superState);
+        const dev = st.posDevices.find((d) => d.id === id);
+        if (!dev) return sendJson(req, res, 404, { error: 'الجهاز غير موجود' });
+        for (const k of ['serial', 'model', 'tenantSlug', 'tenantNameAr', 'deliveryType', 'status', 'notes']) {
+          if (typeof body[k] === 'string') dev[k] = body[k].trim();
+        }
+        if (body.unitCost !== undefined && Number.isFinite(Number(body.unitCost))) {
+          dev.unitCost = Math.max(0, Math.round(Number(body.unitCost)));
+        }
+        if (body.salePrice !== undefined && Number.isFinite(Number(body.salePrice))) {
+          dev.salePrice = Math.max(0, Math.round(Number(body.salePrice)));
+        }
+        if (dev.status === 'delivered' && !dev.deliveredAt) dev.deliveredAt = new Date().toISOString();
+        await adapter.savePlatform({ superState: st });
+        return sendJson(req, res, 200, { device: dev });
+      }
+
+      if (req.method === 'DELETE' && posMatch) {
+        if (!isOwner) return sendJson(req, res, 403, { error: 'صلاحية المالك فقط' });
+        const id = posMatch[1];
+        const current = await adapter.getPlatform();
+        const st = normalizeSuperState(current.superState);
+        st.posDevices = st.posDevices.filter((d) => d.id !== id);
+        await adapter.savePlatform({ superState: st });
+        return sendJson(req, res, 200, { ok: true });
+      }
+
+      // 3.12 Sales CRM Leads CRUD (Owner + Sales)
+      if (req.method === 'POST' && sub === '/leads') {
+        if (!canSales) return sendJson(req, res, 403, { error: 'صلاحية المبيعات أو المالك فقط' });
+        const body = await parseBody(req);
+        const restaurantName = String(body.restaurantName || '').trim().slice(0, 80);
+        if (restaurantName.length < 2) return sendJson(req, res, 400, { error: 'يرجى إدخال اسم المطعم' });
+        const current = await adapter.getPlatform();
+        const st = normalizeSuperState(current.superState);
+        const lead = {
+          id: `lead-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+          restaurantName,
+          ownerName: String(body.ownerName || '').trim().slice(0, 60),
+          phone: normalizeIraqiPhone(body.phone || ''),
+          cityArea: String(body.cityArea || 'بغداد').trim().slice(0, 60),
+          niche: ['burger', 'shawarma', 'cafe', 'pizza', 'general'].includes(body.niche) ? body.niche : 'burger',
+          desiredPlan: VALID_PLANS.includes(body.desiredPlan) ? body.desiredPlan : 'azeema',
+          billingCycle: VALID_BILLING_CYCLES.includes(body.billingCycle) ? body.billingCycle : 'monthly',
+          notes: String(body.notes || '').trim().slice(0, 300),
+          source: 'manual',
+          status: 'new',
+          convertedSlug: null,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        st.leads.unshift(lead);
+        appendAuditLog(st, {
+          actorName: superSess.staffName,
+          actorRole: superSess.staffRole,
+          action: 'lead_added',
+          summaryAr: `إضافة عميل محتمل جديد: "${restaurantName}"`,
+        });
+        await adapter.savePlatform({ superState: st });
+        return sendJson(req, res, 201, { lead });
+      }
+
+      const leadMatch = sub.match(/^\/leads\/([a-z0-9-]+)$/i);
+      if (req.method === 'PATCH' && leadMatch) {
+        if (!canSales) return sendJson(req, res, 403, { error: 'صلاحية المبيعات أو المالك فقط' });
+        const id = leadMatch[1];
+        const body = await parseBody(req);
+        const current = await adapter.getPlatform();
+        const st = normalizeSuperState(current.superState);
+        const lead = st.leads.find((l) => l.id === id);
+        if (!lead) return sendJson(req, res, 404, { error: 'الطلب غير موجود' });
+        if (['new', 'demo_sent', 'negotiating', 'won', 'archived'].includes(body.status)) {
+          lead.status = body.status;
+        }
+        if (typeof body.notes === 'string') lead.notes = body.notes.trim().slice(0, 300);
+        if (typeof body.convertedSlug === 'string') lead.convertedSlug = body.convertedSlug.trim() || null;
+        lead.updatedAt = new Date().toISOString();
+        await adapter.savePlatform({ superState: st });
+        return sendJson(req, res, 200, { lead });
+      }
+
+      if (req.method === 'DELETE' && leadMatch) {
+        if (!canSales) return sendJson(req, res, 403, { error: 'صلاحية المبيعات أو المالك فقط' });
+        const id = leadMatch[1];
+        const current = await adapter.getPlatform();
+        const st = normalizeSuperState(current.superState);
+        st.leads = st.leads.filter((l) => l.id !== id);
+        await adapter.savePlatform({ superState: st });
+        return sendJson(req, res, 200, { ok: true });
+      }
+
+      // 3.13 MS Group Staff Accounts CRUD (OWNER ONLY!)
+      if (req.method === 'POST' && sub === '/staff') {
+        if (!isOwner) return sendJson(req, res, 403, { error: 'إدارة حسابات الفريق مخصّصة للمالك فقط' });
+        const body = await parseBody(req);
+        const username = String(body.username || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+        const nameAr = String(body.nameAr || '').trim().slice(0, 50);
+        const password = String(body.password || '').trim();
+        const role = ['owner', 'sales', 'support'].includes(body.role) ? body.role : 'sales';
+        if (username.length < 3 || ['owner', 'admin'].includes(username)) {
+          return sendJson(req, res, 400, { error: 'اسم المستخدم يجب أن يكون 3 أحرف إنجليزية على الأقل (غير owner/admin)' });
+        }
+        if (!nameAr) return sendJson(req, res, 400, { error: 'يرجى إدخال اسم الموظف' });
+        if (password.length < 4) return sendJson(req, res, 400, { error: 'كلمة المرور يجب أن لا تقل عن 4 خانات' });
+
+        const current = await adapter.getPlatform();
+        const st = normalizeSuperState(current.superState);
+        if (st.staffAccounts.some((a) => a.username === username)) {
+          return sendJson(req, res, 409, { error: 'اسم المستخدم مستخدم مسبقاً' });
+        }
+        const staff = {
+          id: `stf-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+          username,
+          nameAr,
+          role,
+          passHash: hashSecret(password),
+          active: true,
+          createdAt: new Date().toISOString(),
+        };
+        st.staffAccounts.push(staff);
+        appendAuditLog(st, {
+          actorName: superSess.staffName,
+          actorRole: superSess.staffRole,
+          action: 'staff_created',
+          summaryAr: `إضافة عضو فريق "${nameAr}" (@${username}) بصلاحية ${role}`,
+        });
+        await adapter.savePlatform({ superState: st });
+        const { passHash, ...safe } = staff;
+        return sendJson(req, res, 201, { staff: safe });
+      }
+
+      const staffMatch = sub.match(/^\/staff\/([a-z0-9-]+)$/i);
+      if (req.method === 'PATCH' && staffMatch) {
+        if (!isOwner) return sendJson(req, res, 403, { error: 'صلاحية المالك فقط' });
+        const id = staffMatch[1];
+        const body = await parseBody(req);
+        const current = await adapter.getPlatform();
+        const st = normalizeSuperState(current.superState);
+        const staff = st.staffAccounts.find((a) => a.id === id);
+        if (!staff) return sendJson(req, res, 404, { error: 'الموظف غير موجود' });
+        if (typeof body.active === 'boolean') staff.active = body.active;
+        if (['owner', 'sales', 'support'].includes(body.role)) staff.role = body.role;
+        if (typeof body.password === 'string' && body.password.trim().length >= 4) {
+          staff.passHash = hashSecret(body.password.trim());
+        }
+        await adapter.savePlatform({ superState: st });
+        const { passHash, ...safe } = staff;
+        return sendJson(req, res, 200, { staff: safe });
+      }
+
+      if (req.method === 'DELETE' && staffMatch) {
+        if (!isOwner) return sendJson(req, res, 403, { error: 'صلاحية المالك فقط' });
+        const id = staffMatch[1];
+        const current = await adapter.getPlatform();
+        const st = normalizeSuperState(current.superState);
+        st.staffAccounts = st.staffAccounts.filter((a) => a.id !== id);
+        await adapter.savePlatform({ superState: st });
         return sendJson(req, res, 200, { ok: true });
       }
 
@@ -335,13 +1218,17 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       return sendJson(req, res, 404, { error: 'المطعم غير موجود' });
     }
     const { meta: tenantMeta, data: tenantData } = tenantRec;
-    const features = getTenantFeatures(tenantMeta.plan);
     const { platform } = await adapter.getPlatform();
+    const features = resolveEffectiveFeatures(tenantMeta, platform);
 
-    // Admin session check / login / logout
+    // Admin session check / login / logout (supports Passwordless Super Admin Support Impersonation!)
     if (req.method === 'GET' && subPath === '/admin/session') {
+      const superSess = getSuperSession(req);
       return sendJson(req, res, 200, {
         authenticated: isTenantAdminAuthenticated(req, slug),
+        isSuperSupport: superSess.authenticated,
+        superStaffName: superSess.authenticated ? superSess.staffName : null,
+        superStaffRole: superSess.authenticated ? superSess.staffRole : null,
         slug,
         plan: tenantMeta.plan,
       });
@@ -540,7 +1427,7 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
 
     // Create Order (Public Customer Checkout — Idempotent + Server-Verified)
     if (req.method === 'POST' && subPath === '/orders') {
-      if (isTenantExpired(tenantMeta)) {
+      if (isTenantExpired(tenantMeta, platform)) {
         return sendJson(req, res, 403, { error: 'عذراً، هذا المنيو متوقف مؤقتاً' });
       }
       if (!tenantData.settings.isOpen) {
@@ -582,10 +1469,10 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       for (const reqItem of rawItems) {
         const qty = Math.max(1, Math.min(25, Number(reqItem.quantity) || 1));
 
-        // 3D Custom Burger Builder virtual item (100% server-verified price & caps!)
+        // Custom Burger Builder virtual item (100% server-verified price & caps!)
         if (reqItem.itemId === '__custom_burger__' || reqItem.customBurger) {
           if (!features.burgerBuilder || !tenantData.burgerBuilder?.enabled) {
-            return sendJson(req, res, 400, { error: 'مختبر تصميم البرجر 3D غير متاح حالياً' });
+            return sendJson(req, res, 400, { error: 'ميزة «اصنع برجرك بنفسك» غير متاحة حالياً' });
           }
           const evalRes = evaluateCustomBurger(reqItem.customBurger, tenantData.burgerBuilder);
           if (!evalRes.valid) {
@@ -602,6 +1489,31 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
             addons: evalRes.addons,
             removals: [],
             customBurger: reqItem.customBurger,
+            lineTotal,
+          });
+          continue;
+        }
+
+        // Custom Pizza Builder virtual item (100% server-verified price, Half & Half, and caps!)
+        if (reqItem.itemId === '__custom_pizza__' || reqItem.customPizza) {
+          if (!features.pizzaBuilder || !tenantData.pizzaBuilder?.enabled) {
+            return sendJson(req, res, 400, { error: 'ميزة «اصنع بيتزتك عالحطب» غير متاحة حالياً' });
+          }
+          const evalRes = evaluateCustomPizza(reqItem.customPizza, tenantData.pizzaBuilder);
+          if (!evalRes.valid) {
+            return sendJson(req, res, 400, { error: evalRes.error });
+          }
+          const lineTotal = evalRes.unitPrice * qty;
+          subtotal += lineTotal;
+          verifiedItems.push({
+            itemId: '__custom_pizza__',
+            nameAr: evalRes.titleAr,
+            unitPrice: evalRes.unitPrice,
+            quantity: qty,
+            modifiers: evalRes.modifiers,
+            addons: evalRes.addons,
+            removals: [],
+            customPizza: reqItem.customPizza,
             lineTotal,
           });
           continue;
@@ -1417,10 +2329,10 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       });
     }
 
-    // Update 3D Burger Builder Config (Azeema / Diwan / Signature)
+    // Update Burger Builder Config (Azeema / Diwan / Signature)
     if (req.method === 'PATCH' && subPath === '/burger-builder') {
       if (!features.burgerBuilder) {
-        return sendJson(req, res, 403, { error: 'مختبر تصميم البرجر 3D متاح في باقة مَعزَب عَزيمة فأعلى' });
+        return sendJson(req, res, 403, { error: 'ميزة «اصنع برجرك» متاحة في باقة مَعزَب عَزيمة فأعلى' });
       }
       const body = await parseBody(req);
       tenantData.burgerBuilder = normalizeBurgerBuilderConfig({
@@ -1430,6 +2342,21 @@ export async function handleApiRequest(req, res, adapter, onBroadcast = () => {}
       await adapter.saveTenantData(slug, tenantData);
       onBroadcast(slug, 'settings:updated', { settings: tenantData.settings });
       return sendJson(req, res, 200, { ok: true, burgerBuilder: tenantData.burgerBuilder });
+    }
+
+    // Update Pizza Builder Config (Azeema / Diwan / Signature)
+    if (req.method === 'PATCH' && subPath === '/pizza-builder') {
+      if (!features.pizzaBuilder) {
+        return sendJson(req, res, 403, { error: 'ميزة «اصنع بيتزتك» متاحة في باقة مَعزَب عَزيمة فأعلى' });
+      }
+      const body = await parseBody(req);
+      tenantData.pizzaBuilder = normalizePizzaBuilderConfig({
+        ...(tenantData.pizzaBuilder || {}),
+        ...(body && typeof body === 'object' ? body : {}),
+      });
+      await adapter.saveTenantData(slug, tenantData);
+      onBroadcast(slug, 'settings:updated', { settings: tenantData.settings });
+      return sendJson(req, res, 200, { ok: true, pizzaBuilder: tenantData.pizzaBuilder });
     }
 
     return sendJson(req, res, 404, { error: 'Endpoint not found' });

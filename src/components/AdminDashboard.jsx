@@ -239,11 +239,15 @@ export function AdminDashboard({
   tenantMeta,
   platform,
   adminAuthenticated,
+  isSuperSupport = false,
+  superStaffName = null,
+  onBackToSuperAdmin,
   onLoginSuccess,
   onLogout,
   storeInfo,
   settings,
   burgerBuilder = null,
+  pizzaBuilder = null,
   categories = [],
   menu = [],
   orders = [],
@@ -257,6 +261,15 @@ export function AdminDashboard({
   onSyncNow,
 }) {
   const features = tenantMeta?.features || {};
+  const lifecycle = tenantMeta?.lifecycle || null;
+  const activeBroadcast = tenantMeta?.activeBroadcast || null;
+  const [dismissedBroadcastId, setDismissedBroadcastId] = useState(() => {
+    try {
+      return localStorage.getItem(`maazab_dismissed_bc_${tenantSlug}`) || '';
+    } catch {
+      return '';
+    }
+  });
 
   // Login Gate State
   const [pinInput, setPinInput] = useState('');
@@ -353,6 +366,14 @@ export function AdminDashboard({
   useEffect(() => {
     if (burgerBuilder) setBuilderDraft(burgerBuilder);
   }, [burgerBuilder]);
+
+  const [pizzaDraft, setPizzaDraft] = useState(pizzaBuilder);
+  const [savingPizzaBuilder, setSavingPizzaBuilder] = useState(false);
+  const [pizzaExpanded, setPizzaExpanded] = useState(false);
+
+  useEffect(() => {
+    if (pizzaBuilder) setPizzaDraft(pizzaBuilder);
+  }, [pizzaBuilder]);
 
   useEffect(() => {
     setBrandDraft(storeInfo);
@@ -975,6 +996,24 @@ export function AdminDashboard({
     }
   }
 
+  async function savePizzaBuilderConfig(nextDraft = pizzaDraft) {
+    if (!nextDraft) return;
+    setSavingPizzaBuilder(true);
+    try {
+      const res = await apiRequest(`/api/s/${tenantSlug}/pizza-builder`, {
+        method: 'PATCH',
+        body: JSON.stringify(nextDraft),
+      });
+      if (res.pizzaBuilder) setPizzaDraft(res.pizzaBuilder);
+      await onSyncNow?.();
+      toast.success('تم حفظ إعدادات «اصنع بيتزتك عالحطب» بنجاح');
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setSavingPizzaBuilder(false);
+    }
+  }
+
   async function quickToggleOpen(checked) {
     try {
       await apiRequest(`/api/s/${tenantSlug}/settings`, {
@@ -1234,6 +1273,116 @@ export function AdminDashboard({
       </header>
 
       <main className="mx-auto max-w-[960px] px-4 pt-4">
+        {/* 1. Passwordless Super Admin Support Impersonation Bar */}
+        {isSuperSupport && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#141413] px-4 py-2.5 text-xs text-white shadow-sm">
+            <div className="flex items-center gap-2 font-extrabold">
+              <Crown size={15} weight="fill" className="text-[#F5A623]" />
+              <span>
+                وضع الدعم الفني ({superStaffName || 'MS Group'}) — أنت داخل لإدارة {storeInfo.nameAr} مباشرة بدون PIN
+              </span>
+            </div>
+            {onBackToSuperAdmin && (
+              <button
+                type="button"
+                onClick={onBackToSuperAdmin}
+                className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#F5A623] px-3 text-[11px] font-black text-[#141413]"
+              >
+                <span>العودة للوحة Super Admin ←</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* 2. Smart 3-Stage Subscription Lifecycle / Grace Period Banner */}
+        {lifecycle && ['expiring_soon', 'trial_active', 'grace_period', 'expired', 'trial_expired', 'suspended'].includes(lifecycle.lifecycleState) && (
+          <div
+            className={cn(
+              'mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 text-xs',
+              lifecycle.lifecycleState === 'grace_period' ||
+                lifecycle.lifecycleState === 'expired' ||
+                lifecycle.lifecycleState === 'trial_expired' ||
+                lifecycle.lifecycleState === 'suspended'
+                ? 'border-[#FECACA] bg-[#FDF2F1] text-[#991B1B]'
+                : lifecycle.lifecycleState === 'trial_active'
+                ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1E40AF]'
+                : 'border-[#F6D6A4] bg-[#FEF7EC] text-[#92400E]'
+            )}
+          >
+            <div className="font-extrabold">
+              {lifecycle.lifecycleState === 'grace_period'
+                ? `🚨 انتهى موعد اشتراكك! منيو الزبائن ما زال شغالاً ضمن فترة السماح (باقي ${lifecycle.graceDaysRemaining} يوم) حتى لا يتوقف شغلك — جدّد الآن.`
+                : lifecycle.lifecycleState === 'expiring_soon'
+                ? `⏳ باقي ${lifecycle.daysRemaining} أيام على تجديد اشتراك مَعزَب — جدّد مبكراً لضمان استمرار الطلبات بدون انقطاع.`
+                : lifecycle.lifecycleState === 'trial_active'
+                ? `🧪 نسخة تجريبية مجانية — متبقي ${lifecycle.daysRemaining} أيام على انتهاء التجربة.`
+                : lifecycle.lifecycleState === 'trial_expired'
+                ? '🔒 انتهت مدة النسخة التجريبية وتم إيقاف استقبال الطلبات — اشترك الآن لتفعيل المنيو فوراً.'
+                : '🔒 تم إيقاف استقبال الطلبات مؤقتاً — تواصل مع MS Group لتجديد الاشتراك وإعادة التفعيل خلال ثوانٍ.'}
+            </div>
+            <a
+              href={toWhatsappLink(
+                platform?.salesWhatsapp || '9647704008822',
+                `مرحباً فريق مَعزَب (MS Group)، أرغب بتجديد/تفعيل اشتراك مطعم "${storeInfo.nameAr}" (${tenantSlug}).`
+              )}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl bg-[#15803D] px-3 text-[11px] font-extrabold text-white"
+            >
+              <WhatsappLogo size={14} weight="fill" />
+              <span>تجديد عبر واتساب</span>
+            </a>
+          </div>
+        )}
+
+        {/* 3. MS Group Platform Broadcast Announcement Banner */}
+        {activeBroadcast && dismissedBroadcastId !== activeBroadcast.id && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#F6D6A4] bg-gradient-to-l from-[#FFFBEB] to-[#FEF7EC] px-4 py-3 text-xs text-[#78350F]">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 font-black text-[#92400E]">
+                <Megaphone size={15} weight="fill" className="shrink-0 text-[#C8281D]" />
+                <span>{activeBroadcast.titleAr}</span>
+              </div>
+              {activeBroadcast.bodyAr && (
+                <div className="mt-0.5 text-[11.5px] leading-relaxed text-[#78350F]">
+                  {activeBroadcast.bodyAr}
+                </div>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {activeBroadcast.ctaLabelAr && (
+                <a
+                  href={toWhatsappLink(
+                    platform?.salesWhatsapp || '9647704008822',
+                    activeBroadcast.ctaWhatsappText ||
+                      `مرحباً فريق مَعزَب، بخصوص إشعار "${activeBroadcast.titleAr}" لمطعم ${storeInfo.nameAr}`
+                  )}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#141413] px-3 text-[11px] font-extrabold text-[#F5A623]"
+                >
+                  <span>{activeBroadcast.ctaLabelAr}</span>
+                </a>
+              )}
+              <button
+                type="button"
+                aria-label="إخفاء الإشعار"
+                onClick={() => {
+                  setDismissedBroadcastId(activeBroadcast.id);
+                  try {
+                    localStorage.setItem(`maazab_dismissed_bc_${tenantSlug}`, activeBroadcast.id);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="grid h-7 w-7 place-items-center rounded-lg text-[#92400E]/70 hover:bg-black/5"
+              >
+                <X size={14} weight="bold" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Plan & Expiry Status Strip */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E7E4DE] bg-white px-4 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-2">
@@ -1910,6 +2059,126 @@ export function AdminDashboard({
                       className="w-full"
                     >
                       {savingBuilder ? 'جاري الحفظ...' : 'حفظ إعدادات اصنع برجرك'}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Interactive Top-Down Pizza Builder Admin Control */}
+            {features.pizzaBuilder && pizzaDraft && (
+              <div className="rounded-2xl border border-[#E7E4DE] bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-sm font-extrabold text-[#141413]">
+                      <span>🍕 اصنع بيتزتك عالحطب (كاملة أو نص بنص)</span>
+                      <span className="rounded-full bg-[#FEF7EC] px-2 py-0.5 text-[10px] font-extrabold text-[#B45309]">
+                        تفاعلي
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[#625E58]">
+                      اسمح للزبائن ببناء البيتزا من الأعلى (S / M / L + نص بنص) مع التحكم بأسعار الأحجام والإضافات
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <Switch
+                      checked={pizzaDraft.enabled === true}
+                      onCheckedChange={(checked) => {
+                        const next = { ...pizzaDraft, enabled: checked };
+                        setPizzaDraft(next);
+                        savePizzaBuilderConfig(next);
+                      }}
+                      aria-label="تفعيل اصنع بيتزتك عالحطب"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPizzaExpanded((v) => !v)}
+                    >
+                      {pizzaExpanded ? 'إخفاء التفاصيل' : 'تعديل الأسعار والإضافات'}
+                    </Button>
+                  </div>
+                </div>
+
+                {pizzaExpanded && (
+                  <div className="mt-4 space-y-3 border-t border-[#ECEAE4] pt-3">
+                    <div className="grid grid-cols-3 gap-2">
+                      {(pizzaDraft.sizes || []).map((sz) => (
+                        <div key={sz.id}>
+                          <label className="mb-1 block text-[11px] font-bold text-[#625E58]">
+                            أساس {sz.shortAr}
+                          </label>
+                          <input
+                            type="number"
+                            step={250}
+                            value={sz.basePrice ?? 11000}
+                            onChange={(e) => {
+                              const nextPrice = Math.max(0, Number(e.target.value) || 0);
+                              setPizzaDraft((prev) => ({
+                                ...prev,
+                                sizes: (prev.sizes || []).map((x) =>
+                                  x.id === sz.id ? { ...x, basePrice: nextPrice } : x
+                                ),
+                              }));
+                            }}
+                            className="ltr-num h-9 w-full rounded-xl border border-[#E7E4DE] bg-[#FAF9F7] px-2.5 font-mono text-xs font-bold outline-none"
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      {(pizzaDraft.toppings || []).map((opt) => (
+                        <div
+                          key={opt.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-[#ECEAE4] bg-[#FAF9F7] px-2.5 py-1.5"
+                        >
+                          <span className="truncate text-[11.5px] font-bold text-[#141413]">
+                            {opt.nameAr}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <input
+                              type="number"
+                              step={250}
+                              value={opt.price}
+                              onChange={(e) => {
+                                const nextPrice = Math.max(0, Number(e.target.value) || 0);
+                                setPizzaDraft((prev) => ({
+                                  ...prev,
+                                  toppings: (prev.toppings || []).map((x) =>
+                                    x.id === opt.id ? { ...x, price: nextPrice } : x
+                                  ),
+                                }));
+                              }}
+                              className="ltr-num h-7 w-16 rounded-lg border border-[#E7E4DE] bg-white px-1.5 font-mono text-[11px] font-bold outline-none"
+                            />
+                            <Switch
+                              checked={opt.available !== false}
+                              onCheckedChange={(val) =>
+                                setPizzaDraft((prev) => ({
+                                  ...prev,
+                                  toppings: (prev.toppings || []).map((x) =>
+                                    x.id === opt.id ? { ...x, available: val } : x
+                                  ),
+                                }))
+                              }
+                              aria-label={`توفر ${opt.nameAr}`}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="brand"
+                      size="sm"
+                      disabled={savingPizzaBuilder}
+                      onClick={() => savePizzaBuilderConfig(pizzaDraft)}
+                      className="w-full"
+                    >
+                      {savingPizzaBuilder ? 'جاري الحفظ...' : 'حفظ إعدادات اصنع بيتزتك'}
                     </Button>
                   </div>
                 )}

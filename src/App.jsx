@@ -1,13 +1,14 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import { MaazabLanding } from './components/MaazabLanding';
 import { CustomerStorefront } from './components/CustomerStorefront';
 import { AdminDashboard } from './components/AdminDashboard';
-import { SuperAdminDashboard } from './components/SuperAdminDashboard';
 import { QrPagerView } from './components/QrPagerView';
 import { apiRequest, playOrderChime } from './lib/api';
 import { resolveStagePalette } from './lib/stagePalette';
 import { captureAttributionFromUrl } from './lib/tracking';
+
+const SuperAdminDashboard = lazy(() => import('./components/SuperAdminDashboard'));
 
 // Capture UTMs & fbclid/ttclid immediately BEFORE any route normalization
 captureAttributionFromUrl();
@@ -22,18 +23,20 @@ function parseLocation() {
   const offerId = params.get('offer') || '';
   const promoCode = params.get('promo') || '';
   const openBuilder = params.get('builder') === '1';
+  const openPizza = params.get('pizza') === '1';
+  const dish = (params.get('dish') || '').toLowerCase();
 
   if (pathname === '/super-admin') {
-    return { view: 'super-admin', slug: null, previewTheme, stageColor, offerId, promoCode, openBuilder, isCheckout: false };
+    return { view: 'super-admin', slug: null, previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, dish, isCheckout: false };
   }
   if (pathname === '/admin') {
-    return { view: 'admin', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, isCheckout: false };
+    return { view: 'admin', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, dish, isCheckout: false };
   }
   if (pathname === '/demo') {
-    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, isCheckout: false };
+    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, dish, isCheckout: false };
   }
   if (pathname === '/checkout') {
-    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, isCheckout: true };
+    return { view: 'store', slug: 'jamr', previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, dish, isCheckout: true };
   }
 
   const tenantPagerMatch = pathname.match(/^\/s\/([a-z0-9-]+)\/pager\/([A-Za-z0-9-]+)$/i);
@@ -100,11 +103,13 @@ function parseLocation() {
       offerId,
       promoCode,
       openBuilder,
+      openPizza,
+      dish,
       isCheckout: false,
     };
   }
 
-  return { view: 'landing', slug: null, previewTheme, stageColor, offerId, promoCode, openBuilder, isCheckout: false };
+  return { view: 'landing', slug: null, previewTheme, stageColor, offerId, promoCode, openBuilder, openPizza, dish, isCheckout: false };
 }
 
 const EMPTY_STATS = {
@@ -129,6 +134,7 @@ export default function App() {
 
   // Admin state (only populated when adminAuthenticated === true!)
   const [adminAuthenticated, setAdminAuthenticated] = useState(false);
+  const [adminSupportInfo, setAdminSupportInfo] = useState({ isSuperSupport: false, superStaffName: null });
   const [orders, setOrders] = useState([]);
   const [stats, setStats] = useState(EMPTY_STATS);
   const [adminPromoCodes, setAdminPromoCodes] = useState([]);
@@ -302,7 +308,13 @@ export default function App() {
       if (loc.view === 'admin') {
         const sess = await apiRequest(`/api/s/${activeSlug}/admin/session`).catch(() => ({
           authenticated: false,
+          isSuperSupport: false,
+          superStaffName: null,
         }));
+        setAdminSupportInfo({
+          isSuperSupport: Boolean(sess.isSuperSupport),
+          superStaffName: sess.superStaffName || null,
+        });
         if (sess.authenticated) {
           setAdminAuthenticated(true);
           await syncAdminOrders(activeSlug, false);
@@ -461,11 +473,19 @@ export default function App() {
     return (
       <>
         <Toaster position="top-center" dir="rtl" richColors />
-        <SuperAdminDashboard
-          onGoLanding={() => navigatePath('/')}
-          onOpenTenantStore={(slug) => navigatePath(`/s/${slug}`)}
-          onOpenTenantAdmin={(slug) => navigatePath(`/s/${slug}/admin`)}
-        />
+        <Suspense
+          fallback={
+            <div className="grid min-h-dvh place-items-center bg-[#141413] text-sm font-bold text-white/75">
+              جاري فتح غرفة عمليات مَعزَب...
+            </div>
+          }
+        >
+          <SuperAdminDashboard
+            onGoLanding={() => navigatePath('/')}
+            onOpenTenantStore={(slug) => navigatePath(`/s/${slug}`)}
+            onOpenTenantAdmin={(slug) => navigatePath(`/s/${slug}/admin`)}
+          />
+        </Suspense>
       </>
     );
   }
@@ -478,9 +498,15 @@ export default function App() {
           platform={platformData?.platform}
           plans={platformData?.plans || []}
           demoSlug={platformData?.demoSlug || 'jamr'}
-          onOpenDemo={(slug, theme) =>
-            navigatePath(theme ? `/s/${slug}?previewTheme=${theme}` : `/s/${slug}`)
-          }
+          pizzaDemoSlug={platformData?.pizzaDemoSlug || 'forno'}
+          initialDish={loc.dish}
+          onOpenDemo={(slugOrPath, theme) => {
+            if (String(slugOrPath || '').startsWith('/')) {
+              navigatePath(slugOrPath);
+            } else {
+              navigatePath(theme ? `/s/${slugOrPath}?previewTheme=${theme}` : `/s/${slugOrPath}`);
+            }
+          }}
           onOpenSuperAdmin={() => navigatePath('/super-admin')}
         />
       </>
@@ -530,6 +556,9 @@ export default function App() {
           tenantMeta={bootData.tenant}
           platform={bootData.platform}
           adminAuthenticated={adminAuthenticated}
+          isSuperSupport={adminSupportInfo.isSuperSupport}
+          superStaffName={adminSupportInfo.superStaffName}
+          onBackToSuperAdmin={() => navigatePath('/super-admin')}
           onLoginSuccess={async () => {
             setAdminAuthenticated(true);
             await Promise.all([syncBootstrap(activeSlug), syncAdminOrders(activeSlug, false)]);
@@ -541,6 +570,7 @@ export default function App() {
           storeInfo={bootData.storeInfo}
           settings={bootData.settings}
           burgerBuilder={bootData.burgerBuilder}
+          pizzaBuilder={bootData.pizzaBuilder}
           categories={bootData.categories}
           menu={bootData.menu}
           orders={orders}
@@ -566,6 +596,7 @@ export default function App() {
           categories={bootData.categories}
           modifierGroups={bootData.modifierGroups}
           burgerBuilder={bootData.burgerBuilder}
+          pizzaBuilder={bootData.pizzaBuilder}
           addons={bootData.addons}
           menu={bootData.menu}
           baghdadAreas={bootData.baghdadAreas}
@@ -583,6 +614,7 @@ export default function App() {
           initialOfferId={loc.offerId}
           initialPromoCode={loc.promoCode}
           initialBuilderOpen={Boolean(loc.openBuilder)}
+          initialPizzaOpen={Boolean(loc.openPizza)}
         />
       )}
     </>

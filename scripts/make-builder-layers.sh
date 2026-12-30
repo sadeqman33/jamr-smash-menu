@@ -5,9 +5,10 @@ set -euo pipefail
 # Uses Apple Neural Engine Vision.framework + smart border flood-fill fallback +
 # outer-edge white-halo defringing + tight vertical/horizontal alpha trim + WebP.
 #
-# Usage: bash scripts/make-builder-layers.sh <raw_input_dir> [output_dir]
-INPUT_DIR="${1:?Usage: bash scripts/make-builder-layers.sh <raw_input_dir> [output_dir]}"
+# Usage: bash scripts/make-builder-layers.sh <raw_input_dir> [output_dir] [max_width]
+INPUT_DIR="${1:?Usage: bash scripts/make-builder-layers.sh <raw_input_dir> [output_dir] [max_width]}"
 OUTPUT_DIR="${2:-public/images/builder}"
+MAX_WIDTH="${3:-440}"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -76,12 +77,12 @@ swiftc -O "$TMP_DIR/masker.swift" -o "$TMP_DIR/masker"
 "$TMP_DIR/masker" "$INPUT_DIR" "$TMP_DIR/vision_png"
 
 # Step 2: Defringe white halos, fallback to border white-matte if needed, tight-crop, resize to <=440px wide, WebP encode
-python3 - "$INPUT_DIR" "$TMP_DIR/vision_png" "$OUTPUT_DIR" "$TMP_DIR/final_png" <<'PYEOF'
+python3 - "$INPUT_DIR" "$TMP_DIR/vision_png" "$OUTPUT_DIR" "$TMP_DIR/final_png" "$MAX_WIDTH" <<'PYEOF'
 import collections, os, subprocess, sys
 from PIL import Image, ImageFilter
 
 in_dir, vision_dir, out_dir, final_dir = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-MAX_W = 440
+MAX_W = int(sys.argv[5]) if len(sys.argv) > 5 else 440
 TRIM_PAD = 2
 
 def flood_white_bg(rgb_im):

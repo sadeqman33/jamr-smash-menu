@@ -1,5 +1,6 @@
 import { neon } from '@neondatabase/serverless';
 import {
+  FORNO_INITIAL_STORE,
   INITIAL_PLATFORM_CONFIG,
   INITIAL_STORE,
   SHOWROOM_SEED_VERSION,
@@ -10,7 +11,26 @@ import {
   normalizePlatformConfig,
   normalizeTenantData,
 } from '../server/core.mjs';
+import { normalizeSuperState } from '../server/superAnalytics.mjs';
 import { handleApiRequest } from '../server/apiRouter.mjs';
+
+const CORE_META_COLS = new Set([
+  'slug',
+  'customDomain',
+  'plan',
+  'billingCycle',
+  'status',
+  'expiresAt',
+  'adminPinHash',
+]);
+
+function extractMetaExtra(meta) {
+  const extra = {};
+  for (const [k, v] of Object.entries(meta || {})) {
+    if (!CORE_META_COLS.has(k) && v !== undefined) extra[k] = v;
+  }
+  return extra;
+}
 
 let sqlClient = null;
 let schemaReady = false;
@@ -27,9 +47,13 @@ function getMemoryDb() {
   if (!memoryDb) {
     const initialData = normalizeTenantData(structuredClone(INITIAL_STORE));
     const initialOrders = structuredClone(INITIAL_STORE.orders || []);
+    const fornoData = normalizeTenantData(structuredClone(FORNO_INITIAL_STORE));
+    const fornoOrders = structuredClone(FORNO_INITIAL_STORE.orders || []);
+    const pinHash = hashSecret(process.env.ADMIN_PASSWORD || '2026');
     memoryDb = {
       platform: structuredClone(INITIAL_PLATFORM_CONFIG),
       superPassHash: hashSecret(process.env.SUPER_ADMIN_PASSWORD || 'ms2026'),
+      superState: normalizeSuperState({}),
       tenants: {
         jamr: {
           meta: {
@@ -39,13 +63,26 @@ function getMemoryDb() {
             billingCycle: 'lifetime',
             status: 'active',
             expiresAt: null,
-            adminPinHash: hashSecret(process.env.ADMIN_PASSWORD || '2026'),
+            adminPinHash: pinHash,
           },
           data: initialData,
+        },
+        forno: {
+          meta: {
+            slug: 'forno',
+            customDomain: '',
+            plan: 'diwan',
+            billingCycle: 'lifetime',
+            status: 'active',
+            expiresAt: null,
+            adminPinHash: pinHash,
+          },
+          data: fornoData,
         },
       },
       ordersByTenant: {
         jamr: initialOrders,
+        forno: fornoOrders,
       },
     };
   }
@@ -96,8 +133,13 @@ async function ensureNeonSchema(sql) {
       expires_at TIMESTAMPTZ,
       admin_pin_hash TEXT NOT NULL,
       data JSONB NOT NULL,
+      meta_extra JSONB NOT NULL DEFAULT '{}'::jsonb,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
+  `;
+  await sql`
+    ALTER TABLE maazab_tenants
+    ADD COLUMN IF NOT EXISTS meta_extra JSONB NOT NULL DEFAULT '{}'::jsonb
   `;
   await sql`
     CREATE TABLE IF NOT EXISTS maazab_orders (
@@ -229,6 +271,46 @@ async function ensureNeonSchema(sql) {
     }
   }
 
+  // Seed or migrate 'forno' flagship wood-fired pizzeria demo tenant seamlessly
+  const fornoRows = await sql`SELECT slug, data FROM maazab_tenants WHERE slug = 'forno' LIMIT 1`;
+  if (!fornoRows.length) {
+    const fornoData = normalizeTenantData(structuredClone(FORNO_INITIAL_STORE));
+    fornoData.settings.seedVersion = SHOWROOM_SEED_VERSION;
+    const pinHash = hashSecret(process.env.ADMIN_PASSWORD || '2026');
+    await sql`
+      INSERT INTO maazab_tenants (slug, custom_domain, plan, billing_cycle, status, expires_at, admin_pin_hash, data, updated_at)
+      VALUES ('forno', '', 'diwan', 'lifetime', 'active', NULL, ${pinHash}, ${JSON.stringify(fornoData)}::jsonb, NOW())
+      ON CONFLICT (slug) DO NOTHING
+    `;
+    for (const o of FORNO_INITIAL_STORE.orders || []) {
+      const id = `forno::${o.code}`;
+      await sql`
+        INSERT INTO maazab_orders (id, tenant_slug, code, request_id, customer_phone, status, total, data, created_at, updated_at)
+        VALUES (
+          ${id},
+          'forno',
+          ${o.code},
+          ${o.requestId || null},
+          ${String(o.customerPhone || '')},
+          ${o.status || 'new'},
+          ${Math.round(Number(o.total || 0))},
+          ${JSON.stringify(o)}::jsonb,
+          ${o.createdAt || new Date().toISOString()}::timestamptz,
+          ${o.updatedAt || new Date().toISOString()}::timestamptz
+        )
+        ON CONFLICT (id) DO NOTHING
+      `;
+    }
+  } else if (Number(fornoRows[0].data?.settings?.seedVersion || 0) < SHOWROOM_SEED_VERSION) {
+    const fornoUpgraded = normalizeTenantData(structuredClone(FORNO_INITIAL_STORE));
+    fornoUpgraded.settings.seedVersion = SHOWROOM_SEED_VERSION;
+    await sql`
+      UPDATE maazab_tenants
+      SET data = ${JSON.stringify(fornoUpgraded)}::jsonb, updated_at = NOW()
+      WHERE slug = 'forno'
+    `;
+  }
+
   schemaReady = true;
 }
 
@@ -243,12 +325,18 @@ function createNeonAdapter(sql) {
       return {
         platform: normalizePlatformConfig(raw.platform),
         superPassHash: raw.superPassHash || hashSecret(process.env.SUPER_ADMIN_PASSWORD || 'ms2026'),
+        superState: normalizeSuperState(raw.superState),
       };
     },
 
-    async savePlatform({ platform, superPassHash }) {
+    async savePlatform({ platform, superPassHash, superState }) {
       await ensureNeonSchema(sql);
-      const doc = { platform, superPassHash };
+      const existing = await this.getPlatform();
+      const doc = {
+        platform: platform !== undefined ? platform : existing.platform,
+        superPassHash: superPassHash !== undefined ? superPassHash : existing.superPassHash,
+        superState: superState !== undefined ? normalizeSuperState(superState) : existing.superState,
+      };
       await sql`
         INSERT INTO maazab_platform (id, data, updated_at)
         VALUES ('main', ${JSON.stringify(doc)}::jsonb, NOW())
@@ -274,6 +362,7 @@ function createNeonAdapter(sql) {
       const r = rows[0];
       return {
         meta: {
+          ...(r.meta_extra && typeof r.meta_extra === 'object' ? r.meta_extra : {}),
           slug: r.slug,
           customDomain: r.custom_domain || '',
           plan: r.plan,
@@ -288,8 +377,9 @@ function createNeonAdapter(sql) {
 
     async createTenant(meta, data) {
       await ensureNeonSchema(sql);
+      const extra = extractMetaExtra(meta);
       await sql`
-        INSERT INTO maazab_tenants (slug, custom_domain, plan, billing_cycle, status, expires_at, admin_pin_hash, data, updated_at)
+        INSERT INTO maazab_tenants (slug, custom_domain, plan, billing_cycle, status, expires_at, admin_pin_hash, data, meta_extra, updated_at)
         VALUES (
           ${meta.slug},
           ${meta.customDomain || ''},
@@ -299,6 +389,7 @@ function createNeonAdapter(sql) {
           ${meta.expiresAt || null},
           ${meta.adminPinHash},
           ${JSON.stringify(data)}::jsonb,
+          ${JSON.stringify(extra)}::jsonb,
           NOW()
         )
       `;
@@ -306,6 +397,7 @@ function createNeonAdapter(sql) {
 
     async saveTenantMeta(slug, meta) {
       await ensureNeonSchema(sql);
+      const extra = extractMetaExtra(meta);
       await sql`
         UPDATE maazab_tenants
         SET custom_domain = ${meta.customDomain || ''},
@@ -314,6 +406,7 @@ function createNeonAdapter(sql) {
             status = ${meta.status || 'active'},
             expires_at = ${meta.expiresAt || null},
             admin_pin_hash = ${meta.adminPinHash},
+            meta_extra = ${JSON.stringify(extra)}::jsonb,
             updated_at = NOW()
         WHERE slug = ${slug}
       `;
@@ -337,6 +430,7 @@ function createNeonAdapter(sql) {
 
     async listTenantsWithMetrics() {
       await ensureNeonSchema(sql);
+      const { platform } = await this.getPlatform();
       const tRows = await sql`SELECT * FROM maazab_tenants ORDER BY updated_at DESC`;
       const mRows = await sql`
         SELECT tenant_slug,
@@ -350,6 +444,7 @@ function createNeonAdapter(sql) {
         const d = normalizeTenantData(r.data);
         const m = metricMap.get(r.slug);
         const meta = {
+          ...(r.meta_extra && typeof r.meta_extra === 'object' ? r.meta_extra : {}),
           slug: r.slug,
           customDomain: r.custom_domain || '',
           plan: r.plan,
@@ -359,7 +454,7 @@ function createNeonAdapter(sql) {
         };
         return {
           ...meta,
-          isExpired: isTenantExpired(meta),
+          isExpired: isTenantExpired(meta, platform),
           nameAr: d.storeInfo.nameAr,
           nameEn: d.storeInfo.nameEn,
           phonePrimary: d.storeInfo.phonePrimary,
@@ -367,8 +462,20 @@ function createNeonAdapter(sql) {
           theme: d.settings.theme,
           orderCount: Number(m?.order_count || 0),
           revenue: Number(m?.revenue || 0),
+          _tenantData: d,
         };
       });
+    },
+
+    async listAllOrdersByTenant() {
+      await ensureNeonSchema(sql);
+      const rows = await sql`SELECT tenant_slug, data FROM maazab_orders ORDER BY created_at DESC`;
+      const grouped = {};
+      for (const r of rows) {
+        if (!grouped[r.tenant_slug]) grouped[r.tenant_slug] = [];
+        grouped[r.tenant_slug].push(r.data);
+      }
+      return grouped;
     },
 
     async incrementOrderSeq(slug) {
@@ -472,11 +579,16 @@ function createMemoryAdapter() {
   return {
     hasDb: false,
     async getPlatform() {
-      return { platform: normalizePlatformConfig(mem.platform), superPassHash: mem.superPassHash };
+      return {
+        platform: normalizePlatformConfig(mem.platform),
+        superPassHash: mem.superPassHash,
+        superState: normalizeSuperState(mem.superState),
+      };
     },
-    async savePlatform({ platform, superPassHash }) {
-      mem.platform = platform;
-      mem.superPassHash = superPassHash;
+    async savePlatform({ platform, superPassHash, superState }) {
+      if (platform !== undefined) mem.platform = platform;
+      if (superPassHash !== undefined) mem.superPassHash = superPassHash;
+      if (superState !== undefined) mem.superState = normalizeSuperState(superState);
     },
     async findTenantSlugByDomain(host) {
       if (!host) return null;
@@ -505,13 +617,14 @@ function createMemoryAdapter() {
       return true;
     },
     async listTenantsWithMetrics() {
+      const plat = normalizePlatformConfig(mem.platform);
       return Object.values(mem.tenants).map(({ meta, data }) => {
         const orders = mem.ordersByTenant[meta.slug] || [];
         const valid = orders.filter((o) => o.status !== 'cancelled');
         return {
           ...meta,
           adminPinHash: undefined,
-          isExpired: isTenantExpired(meta),
+          isExpired: isTenantExpired(meta, plat),
           nameAr: data.storeInfo.nameAr,
           nameEn: data.storeInfo.nameEn,
           phonePrimary: data.storeInfo.phonePrimary,
@@ -519,8 +632,12 @@ function createMemoryAdapter() {
           theme: data.settings.theme,
           orderCount: orders.length,
           revenue: valid.reduce((s, o) => s + Number(o.total || 0), 0),
+          _tenantData: data,
         };
       });
+    },
+    async listAllOrdersByTenant() {
+      return mem.ordersByTenant || {};
     },
     async incrementOrderSeq(slug) {
       const t = mem.tenants[slug];

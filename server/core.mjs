@@ -3,8 +3,10 @@ import {
   DEFAULT_BURGER_BUILDER_CONFIG,
   DEFAULT_DISTANCE_TIERS,
   DEFAULT_MODIFIER_GROUPS,
+  DEFAULT_PIZZA_BUILDER_CONFIG,
   INITIAL_PLATFORM_CONFIG,
   INITIAL_STORE,
+  PLAN_CATALOG,
   PLAN_FEATURES,
 } from './seed.mjs';
 
@@ -136,10 +138,23 @@ export function buildSessionCookie(name, value, maxAgeSec, secure) {
   return parts.join('; ');
 }
 
-export function isSuperAuthenticated(req) {
+export function getSuperSession(req) {
   const cookies = parseCookies(req);
   const payload = verifySessionToken(cookies.maazab_super);
-  return Boolean(payload && payload.role === 'super');
+  if (!payload || payload.role !== 'super') {
+    return { authenticated: false, staffRole: null, staffName: null, username: null };
+  }
+  const staffRole = ['owner', 'sales', 'support'].includes(payload.staffRole) ? payload.staffRole : 'owner';
+  return {
+    authenticated: true,
+    staffRole,
+    staffName: String(payload.staffName || 'المالك (MS Group)'),
+    username: String(payload.username || 'owner'),
+  };
+}
+
+export function isSuperAuthenticated(req) {
+  return getSuperSession(req).authenticated;
 }
 
 export function isTenantAdminAuthenticated(req, slug) {
@@ -186,16 +201,225 @@ export function toIntlIraqiPhone(raw) {
   return local;
 }
 
+export const OVERRIDABLE_BOOLEAN_FEATURES = [
+  'mapPicker',
+  'distancePricing',
+  'pixels',
+  'capi',
+  'advancedModifiers',
+  'burgerBuilder',
+  'pizzaBuilder',
+  'promoCodes',
+  'loyalty',
+  'qrPager',
+  'proximityMarketing',
+  'whatsappAutomation',
+  'thermalPrint',
+  'customDomain',
+  'customerCsvExport',
+  'hidePlatformBadge',
+];
+
+export function getActivePlansCatalog(platform) {
+  if (Array.isArray(platform?.plansCatalog) && platform.plansCatalog.length === PLAN_CATALOG.length) {
+    return PLAN_CATALOG.map((def) => {
+      const ov = platform.plansCatalog.find((p) => p && p.id === def.id);
+      if (!ov) return def;
+      return {
+        ...def,
+        nameAr: String(ov.nameAr || def.nameAr).trim() || def.nameAr,
+        taglineAr: String(ov.taglineAr || def.taglineAr).trim() || def.taglineAr,
+        badgeAr: String(ov.badgeAr ?? def.badgeAr).trim(),
+        popular: ov.popular !== undefined ? Boolean(ov.popular) : def.popular,
+        monthlyPrice: def.oneTime ? null : Math.max(0, Math.round(Number(ov.monthlyPrice ?? def.monthlyPrice) || 0)),
+        annualPrice: def.oneTime ? null : Math.max(0, Math.round(Number(ov.annualPrice ?? def.annualPrice) || 0)),
+        annualSavings: def.oneTime
+          ? null
+          : Math.max(0, Math.round(Number(ov.annualSavings ?? def.annualSavings) || 0)),
+        highlightsAr:
+          Array.isArray(ov.highlightsAr) && ov.highlightsAr.length
+            ? ov.highlightsAr.map((h) => String(h || '').trim()).filter(Boolean).slice(0, 8)
+            : def.highlightsAr,
+        features: {
+          ...def.features,
+          ...(ov.features && typeof ov.features === 'object' ? ov.features : {}),
+        },
+      };
+    });
+  }
+  return PLAN_CATALOG;
+}
+
 export function getTenantFeatures(planId) {
   return PLAN_FEATURES[planId] || PLAN_FEATURES.dhiyafa;
 }
 
-export function isTenantExpired(tenantMeta) {
-  if (!tenantMeta) return true;
-  if (tenantMeta.status === 'suspended') return true;
-  if (tenantMeta.billingCycle === 'lifetime' || tenantMeta.plan === 'signature') return false;
-  if (!tenantMeta.expiresAt) return false;
-  return Date.now() > new Date(tenantMeta.expiresAt).getTime();
+export function resolveEffectiveFeatures(tenantMeta, platform = null) {
+  const planId = tenantMeta?.plan || 'dhiyafa';
+  const catalog = getActivePlansCatalog(platform);
+  const planObj = catalog.find((p) => p.id === planId);
+  const base = { ...(planObj?.features || PLAN_FEATURES[planId] || PLAN_FEATURES.dhiyafa) };
+  const overrides = tenantMeta?.featureOverrides;
+  if (overrides && typeof overrides === 'object') {
+    for (const key of OVERRIDABLE_BOOLEAN_FEATURES) {
+      if (typeof overrides[key] === 'boolean') base[key] = overrides[key];
+    }
+    if (overrides.maxBranches !== undefined && Number.isFinite(Number(overrides.maxBranches))) {
+      base.maxBranches = Math.max(1, Math.min(25, Math.round(Number(overrides.maxBranches))));
+    }
+  }
+  return base;
+}
+
+export function evaluateTenantLifecycle(tenantMeta, platform = null) {
+  if (!tenantMeta) {
+    return {
+      lifecycleState: 'suspended',
+      labelAr: 'موقوف',
+      daysRemaining: 0,
+      graceDaysRemaining: 0,
+      gracePeriodDays: 0,
+      ordersBlocked: true,
+    };
+  }
+  if (tenantMeta.status === 'suspended') {
+    return {
+      lifecycleState: 'suspended',
+      labelAr: 'موقوف يدوياً',
+      daysRemaining: 0,
+      graceDaysRemaining: 0,
+      gracePeriodDays: 0,
+      ordersBlocked: true,
+    };
+  }
+  const isTrial = Boolean(tenantMeta.isTrial);
+  if (!isTrial && (tenantMeta.billingCycle === 'lifetime' || tenantMeta.plan === 'signature')) {
+    return {
+      lifecycleState: 'lifetime',
+      labelAr: 'تملّك دائم',
+      daysRemaining: null,
+      graceDaysRemaining: 0,
+      gracePeriodDays: 0,
+      ordersBlocked: false,
+    };
+  }
+  if (!tenantMeta.expiresAt) {
+    return {
+      lifecycleState: isTrial ? 'trial_active' : 'active',
+      labelAr: isTrial ? 'تجريبي فعّال' : 'فعّال',
+      daysRemaining: null,
+      graceDaysRemaining: 0,
+      gracePeriodDays: 0,
+      ordersBlocked: false,
+    };
+  }
+
+  const now = Date.now();
+  const expiresMs = new Date(tenantMeta.expiresAt).getTime();
+  const gracePeriodDays = isTrial
+    ? 0
+    : Math.max(
+        0,
+        Math.min(30, Math.round(Number(platform?.gracePeriodDays ?? INITIAL_PLATFORM_CONFIG.gracePeriodDays ?? 3)))
+      );
+  const graceEndMs = expiresMs + gracePeriodDays * 86400 * 1000;
+
+  if (now <= expiresMs) {
+    const daysRemaining = Math.max(1, Math.ceil((expiresMs - now) / (86400 * 1000)));
+    if (isTrial) {
+      return {
+        lifecycleState: 'trial_active',
+        labelAr: `تجريبي · باقي ${daysRemaining} يوم`,
+        daysRemaining,
+        graceDaysRemaining: 0,
+        gracePeriodDays: 0,
+        ordersBlocked: false,
+      };
+    }
+    if (daysRemaining <= 5) {
+      return {
+        lifecycleState: 'expiring_soon',
+        labelAr: `ينتهي خلال ${daysRemaining} يوم`,
+        daysRemaining,
+        graceDaysRemaining: 0,
+        gracePeriodDays,
+        ordersBlocked: false,
+      };
+    }
+    return {
+      lifecycleState: 'active',
+      labelAr: 'فعّال',
+      daysRemaining,
+      graceDaysRemaining: 0,
+      gracePeriodDays,
+      ordersBlocked: false,
+    };
+  }
+
+  const daysPast = Math.floor((now - expiresMs) / (86400 * 1000));
+  if (isTrial) {
+    return {
+      lifecycleState: 'trial_expired',
+      labelAr: 'انتهت التجربة',
+      daysRemaining: -Math.max(1, daysPast),
+      graceDaysRemaining: 0,
+      gracePeriodDays: 0,
+      ordersBlocked: true,
+    };
+  }
+  if (gracePeriodDays > 0 && now <= graceEndMs) {
+    const graceDaysRemaining = Math.max(1, Math.ceil((graceEndMs - now) / (86400 * 1000)));
+    return {
+      lifecycleState: 'grace_period',
+      labelAr: `فترة سماح · باقي ${graceDaysRemaining} يوم`,
+      daysRemaining: -Math.max(1, daysPast),
+      graceDaysRemaining,
+      gracePeriodDays,
+      ordersBlocked: false,
+    };
+  }
+  return {
+    lifecycleState: 'expired',
+    labelAr: 'منتهي الاشتراك',
+    daysRemaining: -Math.max(1, daysPast),
+    graceDaysRemaining: 0,
+    gracePeriodDays,
+    ordersBlocked: true,
+  };
+}
+
+export function isTenantExpired(tenantMeta, platform = null) {
+  return evaluateTenantLifecycle(tenantMeta, platform).ordersBlocked;
+}
+
+export function computeActiveBroadcastForTenant(tenantMeta, platform) {
+  const b = platform?.broadcastBanner;
+  if (!b || !b.enabled || !String(b.titleAr || '').trim()) return null;
+  const target = b.targetPlan || 'all';
+  if (target !== 'all' && target !== tenantMeta?.plan) return null;
+  return {
+    id: b.updatedAt || 'broadcast-1',
+    titleAr: String(b.titleAr || '').trim(),
+    bodyAr: String(b.bodyAr || '').trim(),
+    ctaLabelAr: String(b.ctaLabelAr || '').trim(),
+    ctaWhatsappText: String(b.ctaWhatsappText || '').trim(),
+    targetPlan: target,
+    updatedAt: b.updatedAt || null,
+  };
+}
+
+export function sanitizePublicPlatform(platform) {
+  const p = normalizePlatformConfig(platform);
+  return {
+    nameAr: p.nameAr,
+    nameEn: p.nameEn,
+    parentBrand: p.parentBrand,
+    tagline: p.tagline,
+    salesPhone: p.salesPhone,
+    salesWhatsapp: p.salesWhatsapp,
+    posHardwarePrice: Number(p.posHardwarePrice || 250000),
+    gracePeriodDays: Number(p.gracePeriodDays ?? 3),
+  };
 }
 
 export function normalizeBurgerBuilderConfig(raw) {
@@ -373,6 +597,194 @@ export function evaluateCustomBurger(spec, builderConfig) {
   };
 }
 
+const VALID_PIZZA_PLACEMENTS = ['full', 'right', 'left', 'double'];
+const PIZZA_PLACEMENT_LABELS = {
+  full: 'كاملة',
+  right: 'نص يمين',
+  left: 'نص يسار',
+  double: 'دبل 2×',
+};
+
+function roundTo250(val) {
+  return Math.max(0, Math.round((Number(val) || 0) / 250) * 250);
+}
+
+export function normalizePizzaBuilderConfig(raw) {
+  const def = structuredClone(DEFAULT_PIZZA_BUILDER_CONFIG);
+  if (!raw || typeof raw !== 'object') return def;
+
+  const mergeList = (defaults, incoming, priceKey = 'price') => {
+    if (!Array.isArray(incoming) || !incoming.length) return defaults;
+    const byId = new Map(incoming.map((x) => [x?.id, x]));
+    return defaults.map((d) => {
+      const m = byId.get(d.id);
+      if (!m) return d;
+      return {
+        ...d,
+        nameAr: typeof m.nameAr === 'string' && m.nameAr.trim() ? m.nameAr.trim() : d.nameAr,
+        [priceKey]:
+          m[priceKey] !== undefined && Number.isFinite(Number(m[priceKey]))
+            ? Math.max(0, Math.round(Number(m[priceKey])))
+            : d[priceKey],
+        calories:
+          m.calories !== undefined && Number.isFinite(Number(m.calories))
+            ? Math.round(Number(m.calories))
+            : d.calories,
+        available: m.available !== false,
+      };
+    });
+  };
+
+  return {
+    enabled: raw.enabled === true,
+    titleAr: typeof raw.titleAr === 'string' && raw.titleAr.trim() ? raw.titleAr.trim() : def.titleAr,
+    subtitleAr:
+      typeof raw.subtitleAr === 'string' && raw.subtitleAr.trim() ? raw.subtitleAr.trim() : def.subtitleAr,
+    maxToppings: Math.max(2, Math.min(12, Math.round(Number(raw.maxToppings ?? def.maxToppings)))),
+    extraCheesePrice: Math.max(0, Math.round(Number(raw.extraCheesePrice ?? def.extraCheesePrice))),
+    extraCheeseCalories: Math.max(0, Math.round(Number(raw.extraCheeseCalories ?? def.extraCheeseCalories))),
+    comboPrice: Math.max(0, Math.round(Number(raw.comboPrice ?? def.comboPrice))),
+    comboCalories: Math.max(0, Math.round(Number(raw.comboCalories ?? def.comboCalories))),
+    sizes: mergeList(def.sizes, raw.sizes, 'basePrice'),
+    crusts: mergeList(def.crusts, raw.crusts),
+    baseSauces: mergeList(def.baseSauces, raw.baseSauces),
+    toppings: mergeList(def.toppings, raw.toppings),
+    drizzles: mergeList(def.drizzles, raw.drizzles),
+    presets: Array.isArray(raw.presets) && raw.presets.length ? raw.presets : def.presets,
+  };
+}
+
+export function evaluateCustomPizza(spec, pizzaConfig) {
+  const cfg = normalizePizzaBuilderConfig(pizzaConfig);
+  if (!cfg.enabled) {
+    return { valid: false, error: 'ميزة «اصنع بيتزتك عالحطب» غير مفعّلة حالياً' };
+  }
+  if (!spec || typeof spec !== 'object') {
+    return { valid: false, error: 'بيانات البيتزا المخصّصة غير مكتملة' };
+  }
+
+  const size =
+    cfg.sizes.find((s) => s.id === spec.sizeId && s.available !== false) ||
+    cfg.sizes.find((s) => s.available !== false);
+  if (!size) return { valid: false, error: 'لا يوجد حجم بيتزا متوفر حالياً' };
+
+  const crust =
+    cfg.crusts.find((c) => c.id === spec.crustId && c.available !== false) ||
+    cfg.crusts.find((c) => c.available !== false);
+  if (!crust) return { valid: false, error: 'لا توجد عجينة متوفرة حالياً' };
+
+  const baseSauce =
+    cfg.baseSauces.find((s) => s.id === spec.baseSauceId && s.available !== false) ||
+    cfg.baseSauces.find((s) => s.available !== false);
+  if (!baseSauce) return { valid: false, error: 'لا يوجد صوص أساس متوفر حالياً' };
+
+  const sizeMult = Number(size.toppingMultiplier || 1);
+  let unitPrice = Number(size.basePrice || 11000) + Number(crust.price || 0) + Number(baseSauce.price || 0);
+  let totalCalories = Number(size.calories || 760) + Number(crust.calories || 0) + Number(baseSauce.calories || 0);
+
+  const modifiers = [
+    { groupId: 'pizza-size', optionId: size.id, nameAr: size.nameAr, price: 0 },
+  ];
+  if (Number(crust.price || 0) > 0 || crust.id !== 'neapolitan') {
+    modifiers.push({
+      groupId: 'pizza-crust',
+      optionId: crust.id,
+      nameAr: crust.nameAr,
+      price: Number(crust.price || 0),
+    });
+  }
+  if (Number(baseSauce.price || 0) > 0 || baseSauce.id !== 'marinara') {
+    modifiers.push({
+      groupId: 'pizza-base-sauce',
+      optionId: baseSauce.id,
+      nameAr: baseSauce.nameAr,
+      price: Number(baseSauce.price || 0),
+    });
+  }
+
+  if (spec.hasMozzarella === false) {
+    modifiers.push({ groupId: 'pizza-cheese', optionId: 'no-cheese', nameAr: 'بدون جبن موزاريلا', price: 0 });
+    totalCalories = Math.max(200, totalCalories - 160);
+  } else if (spec.extraCheese) {
+    const extraPrice = roundTo250(Number(cfg.extraCheesePrice || 1500) * sizeMult);
+    unitPrice += extraPrice;
+    totalCalories += Number(cfg.extraCheeseCalories || 160);
+    modifiers.push({
+      groupId: 'pizza-cheese',
+      optionId: 'extra-mozzarella',
+      nameAr: 'دبل جبن موزاريلا إيطالية',
+      price: extraPrice,
+    });
+  }
+
+  const addons = [];
+  const rawToppings = spec.toppings && typeof spec.toppings === 'object' ? spec.toppings : {};
+  let toppingCount = 0;
+
+  for (const [tid, rawPlacement] of Object.entries(rawToppings)) {
+    if (!rawPlacement || rawPlacement === 'none') continue;
+    const placement = VALID_PIZZA_PLACEMENTS.includes(rawPlacement) ? rawPlacement : 'full';
+    const opt = cfg.toppings.find((t) => t.id === tid);
+    if (!opt || opt.available === false) {
+      return { valid: false, error: `الإضافة "${opt?.nameAr || tid}" غير متوفرة حالياً` };
+    }
+    toppingCount += 1;
+    const pMult = placement === 'right' || placement === 'left' ? 0.5 : placement === 'double' ? 1.75 : 1;
+    const price = roundTo250(Number(opt.price || 0) * sizeMult * pMult);
+    const cals = Math.round(Number(opt.calories || 0) * sizeMult * pMult);
+    unitPrice += price;
+    totalCalories += cals;
+    const label =
+      placement === 'full' ? opt.nameAr : `${opt.nameAr} (${PIZZA_PLACEMENT_LABELS[placement]})`;
+    addons.push({ id: `${opt.id}:${placement}`, nameAr: label, price });
+  }
+
+  if (toppingCount > cfg.maxToppings) {
+    return { valid: false, error: `الحد الأقصى لإضافات البيتزا هو ${cfg.maxToppings}` };
+  }
+
+  const drizzleIds = Array.isArray(spec.drizzles) ? [...new Set(spec.drizzles)] : [];
+  for (const did of drizzleIds) {
+    const opt = cfg.drizzles.find((d) => d.id === did);
+    if (!opt || opt.available === false) {
+      return { valid: false, error: `الرشّة "${opt?.nameAr || did}" غير متوفرة حالياً` };
+    }
+    unitPrice += Number(opt.price || 0);
+    totalCalories += Number(opt.calories || 0);
+    addons.push({ id: opt.id, nameAr: opt.nameAr, price: Number(opt.price || 0) });
+  }
+
+  if (spec.isComboMeal) {
+    unitPrice += Number(cfg.comboPrice || 2500);
+    totalCalories += Number(cfg.comboCalories || 380);
+    modifiers.push({
+      groupId: 'pizza-combo',
+      optionId: 'combo-meal',
+      nameAr: 'وجبة كاملة (بطاطا مقرمشة + مشروب بارد)',
+      price: Number(cfg.comboPrice || 2500),
+    });
+  }
+
+  const customName = String(spec.customName || '')
+    .replace(/[<>]/g, '')
+    .trim()
+    .slice(0, 28);
+  const titleAr = customName
+    ? `بيتزا مخصّصة («${customName}»)`
+    : `بيتزا مخصّصة (${size.shortAr || size.nameAr})`;
+
+  return {
+    valid: true,
+    unitPrice,
+    totalCalories,
+    toppingCount,
+    customName,
+    titleAr,
+    modifiers,
+    addons,
+  };
+}
+
 export function normalizePlatformConfig(cfg) {
   return {
     ...INITIAL_PLATFORM_CONFIG,
@@ -445,6 +857,7 @@ export function normalizeTenantData(data) {
     ? base.promoCodes
     : structuredClone(INITIAL_STORE.promoCodes);
   const burgerBuilder = normalizeBurgerBuilderConfig(base.burgerBuilder);
+  const pizzaBuilder = normalizePizzaBuilderConfig(base.pizzaBuilder);
 
   return {
     storeInfo,
@@ -454,6 +867,7 @@ export function normalizeTenantData(data) {
     categories,
     modifierGroups,
     burgerBuilder,
+    pizzaBuilder,
     addons,
     menu,
     nextOrderSeq: Number(base.nextOrderSeq) || 101,
@@ -856,7 +1270,9 @@ export function sanitizeBootstrapPayload({ tenantMeta, tenantData, platform }) {
   delete safeSettings.capiToken;
   delete safeSettings.whatsappApiToken;
 
-  const features = getTenantFeatures(tenantMeta.plan);
+  const features = resolveEffectiveFeatures(tenantMeta, platform);
+  const lifecycle = evaluateTenantLifecycle(tenantMeta, platform);
+  const activeBroadcast = computeActiveBroadcastForTenant(tenantMeta, platform);
 
   return {
     tenant: {
@@ -864,12 +1280,15 @@ export function sanitizeBootstrapPayload({ tenantMeta, tenantData, platform }) {
       plan: tenantMeta.plan,
       billingCycle: tenantMeta.billingCycle || 'monthly',
       status: tenantMeta.status || 'active',
+      isTrial: Boolean(tenantMeta.isTrial),
       expiresAt: tenantMeta.expiresAt || null,
       customDomain: tenantMeta.customDomain || '',
-      isExpired: isTenantExpired(tenantMeta),
+      isExpired: lifecycle.ordersBlocked,
+      lifecycle,
+      activeBroadcast,
       features,
     },
-    platform,
+    platform: sanitizePublicPlatform(platform),
     storeInfo: tenantData.storeInfo,
     settings: { ...safeSettings, hasCapiToken, hasWhatsappToken },
     branches: features.maxBranches > 1 ? tenantData.branches : tenantData.branches.slice(0, 1),
@@ -878,6 +1297,9 @@ export function sanitizeBootstrapPayload({ tenantMeta, tenantData, platform }) {
     burgerBuilder: features.burgerBuilder
       ? tenantData.burgerBuilder
       : { ...(tenantData.burgerBuilder || DEFAULT_BURGER_BUILDER_CONFIG), enabled: false },
+    pizzaBuilder: features.pizzaBuilder
+      ? tenantData.pizzaBuilder
+      : { ...(tenantData.pizzaBuilder || DEFAULT_PIZZA_BUILDER_CONFIG), enabled: false },
     addons: tenantData.addons,
     menu: tenantData.menu,
     baghdadAreas: BAGHDAD_NEIGHBORHOODS,

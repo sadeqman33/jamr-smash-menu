@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  FORNO_INITIAL_STORE,
   INITIAL_PLATFORM_CONFIG,
   INITIAL_STORE,
   SHOWROOM_SEED_VERSION,
@@ -15,6 +16,7 @@ import {
   normalizeTenantData,
   sanitizePublicOrder,
 } from './core.mjs';
+import { normalizeSuperState } from './superAnalytics.mjs';
 import { handleApiRequest } from './apiRouter.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -42,9 +44,12 @@ const MIME_TYPES = {
 
 function createFreshFileDb() {
   const jamrData = normalizeTenantData(structuredClone(INITIAL_STORE));
+  const fornoData = normalizeTenantData(structuredClone(FORNO_INITIAL_STORE));
+  const pinHash = hashSecret(process.env.ADMIN_PASSWORD || '2026');
   return {
     platform: structuredClone(INITIAL_PLATFORM_CONFIG),
     superPassHash: hashSecret(process.env.SUPER_ADMIN_PASSWORD || 'ms2026'),
+    superState: normalizeSuperState({}),
     tenants: {
       jamr: {
         meta: {
@@ -54,13 +59,26 @@ function createFreshFileDb() {
           billingCycle: 'lifetime',
           status: 'active',
           expiresAt: null,
-          adminPinHash: hashSecret(process.env.ADMIN_PASSWORD || '2026'),
+          adminPinHash: pinHash,
         },
         data: jamrData,
+      },
+      forno: {
+        meta: {
+          slug: 'forno',
+          customDomain: '',
+          plan: 'diwan',
+          billingCycle: 'lifetime',
+          status: 'active',
+          expiresAt: null,
+          adminPinHash: pinHash,
+        },
+        data: fornoData,
       },
     },
     ordersByTenant: {
       jamr: structuredClone(INITIAL_STORE.orders || []),
+      forno: structuredClone(FORNO_INITIAL_STORE.orders || []),
     },
   };
 }
@@ -92,6 +110,27 @@ function ensureStore() {
         upgraded.settings.seedVersion = SHOWROOM_SEED_VERSION;
         parsed.tenants.jamr.data = upgraded;
         parsed.ordersByTenant.jamr = structuredClone(INITIAL_STORE.orders || []);
+        fs.writeFileSync(DATA_FILE, JSON.stringify(parsed, null, 2), 'utf8');
+      }
+      if (
+        !parsed.tenants.forno ||
+        Number(parsed.tenants.forno.data?.settings?.seedVersion || 0) < SHOWROOM_SEED_VERSION
+      ) {
+        const fornoUpgraded = normalizeTenantData(structuredClone(FORNO_INITIAL_STORE));
+        fornoUpgraded.settings.seedVersion = SHOWROOM_SEED_VERSION;
+        parsed.tenants.forno = {
+          meta: parsed.tenants.forno?.meta || {
+            slug: 'forno',
+            customDomain: '',
+            plan: 'diwan',
+            billingCycle: 'lifetime',
+            status: 'active',
+            expiresAt: null,
+            adminPinHash: hashSecret(process.env.ADMIN_PASSWORD || '2026'),
+          },
+          data: fornoUpgraded,
+        };
+        parsed.ordersByTenant.forno = structuredClone(FORNO_INITIAL_STORE.orders || []);
         fs.writeFileSync(DATA_FILE, JSON.stringify(parsed, null, 2), 'utf8');
       }
       return parsed;
@@ -160,11 +199,13 @@ const fileAdapter = {
     return {
       platform: normalizePlatformConfig(db.platform),
       superPassHash: db.superPassHash || hashSecret(process.env.SUPER_ADMIN_PASSWORD || 'ms2026'),
+      superState: normalizeSuperState(db.superState),
     };
   },
-  async savePlatform({ platform, superPassHash }) {
-    db.platform = platform;
-    db.superPassHash = superPassHash;
+  async savePlatform({ platform, superPassHash, superState }) {
+    if (platform !== undefined) db.platform = platform;
+    if (superPassHash !== undefined) db.superPassHash = superPassHash;
+    if (superState !== undefined) db.superState = normalizeSuperState(superState);
     saveStore();
   },
   async findTenantSlugByDomain(host) {
@@ -202,13 +243,14 @@ const fileAdapter = {
     return true;
   },
   async listTenantsWithMetrics() {
+    const plat = normalizePlatformConfig(db.platform);
     return Object.values(db.tenants).map(({ meta, data }) => {
       const orders = db.ordersByTenant[meta.slug] || [];
       const valid = orders.filter((o) => o.status !== 'cancelled');
       return {
         ...meta,
         adminPinHash: undefined,
-        isExpired: isTenantExpired(meta),
+        isExpired: isTenantExpired(meta, plat),
         nameAr: data.storeInfo.nameAr,
         nameEn: data.storeInfo.nameEn,
         phonePrimary: data.storeInfo.phonePrimary,
@@ -216,8 +258,12 @@ const fileAdapter = {
         theme: data.settings.theme,
         orderCount: orders.length,
         revenue: valid.reduce((s, o) => s + Number(o.total || 0), 0),
+        _tenantData: data,
       };
     });
+  },
+  async listAllOrdersByTenant() {
+    return db.ordersByTenant || {};
   },
   async incrementOrderSeq(slug) {
     const seq = db.tenants[slug].data.nextOrderSeq++;
